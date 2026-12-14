@@ -186,9 +186,12 @@ def test_the_telemetry_columns_come_before_the_labels(one_transect):
     result = percent_cover.build([annotations], [telemetry], out,
                                  dry_run=False)
     columns = list(_read(out).columns)
-    assert columns[0] == "Name"
-    assert columns[1:1 + len(TELEMETRY_HEAD)] == TELEMETRY_HEAD
-    assert set(columns[1 + len(TELEMETRY_HEAD):]) == set(result.labels)
+    # The identity columns sit inside the telemetry block, right after the
+    # timestamp, which is where the published CNL_S24 table has them.
+    expected = (["Name", "Date", "Time"] + list(percent_cover.STAMP_COLUMNS)
+                + [c for c in TELEMETRY_HEAD if c not in ("Date", "Time")])
+    assert columns[:len(expected)] == expected
+    assert set(columns[len(expected):]) == set(result.labels)
 
 
 # --------------------------------------------------------------------------
@@ -351,3 +354,201 @@ def test_the_transect_id_is_the_last_resort_and_says_so():
     name, source = percent_cover.suggest_name()
     assert name == "percent_cover_telemetry.csv"
     assert "choose the annotations" in source
+
+
+# --------------------------------------------------------------------------
+#  Every category, whether or not this transect recorded any of it
+# --------------------------------------------------------------------------
+
+
+def _labelset(path: Path, codes) -> Path:
+    import json
+
+    path.write_text(json.dumps(
+        [{"id": str(i), "short_label_code": c, "long_label_code": f"long {c}"}
+         for i, c in enumerate(codes)]), encoding="utf-8")
+    return path
+
+
+def test_a_category_nobody_recorded_still_gets_a_column(one_transect, tmp_path):
+    """Zero is the measurement. Absent is a file that does not answer."""
+    annotations, telemetry, tmp = one_transect
+    labels = _labelset(tmp_path / "labelset.json",
+                       ["KE_sugar", "SU_peb", "SG", "BR_acid"])
+    out = tmp / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 labelset_path=labels, dry_run=False)
+    assert result.ok
+    header = next(csv.reader(out.open(encoding="utf-8")))
+    assert "SG" in header and "BR_acid" in header
+    assert set(result.filled) == {"SG", "BR_acid"}
+    rows = list(csv.DictReader(out.open(encoding="utf-8")))
+    assert all(float(r["SG"]) == 0.0 for r in rows)
+
+
+def test_filling_does_not_disturb_the_proportions(one_transect, tmp_path):
+    labels = _labelset(tmp_path / "labelset.json",
+                       ["KE_sugar", "SU_peb", "SG", "BR_acid"])
+    annotations, telemetry, tmp = one_transect
+    out = tmp / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 labelset_path=labels, dry_run=False)
+    rows = list(csv.DictReader(out.open(encoding="utf-8")))
+    for row in rows:
+        assert abs(sum(float(row[c]) for c in result.labels) - 1.0) < 1e-9
+
+
+def test_a_label_the_labelset_lacks_is_kept_and_reported(one_transect,
+                                                         tmp_path):
+    """Dropping it would change the denominator of every other class."""
+    annotations, telemetry, tmp = one_transect
+    labels = _labelset(tmp_path / "labelset.json", ["KE_sugar", "SG"])
+    out = tmp / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 labelset_path=labels, dry_run=False)
+    assert "SU_peb" in result.unlisted
+    assert "SU_peb" in result.labels
+    assert any("not in the labelset" in w for w in result.warnings)
+
+
+def test_an_excluded_label_gets_no_column_of_zeros_either(one_transect,
+                                                          tmp_path):
+    """Same columns in every transect is the point; half a rule is worse."""
+    annotations, telemetry, tmp = one_transect
+    labels = _labelset(tmp_path / "labelset.json",
+                       ["KE_sugar", "SU_peb", "Review"])
+    out = tmp / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 exclude_labels=["Review"],
+                                 labelset_path=labels, dry_run=False)
+    assert "Review" not in result.labels
+    assert "Review" not in result.filled
+
+
+def test_the_columns_stay_in_the_order_the_published_tables_use(one_transect,
+                                                                tmp_path):
+    """Alphabetical among themselves, so a filled column lands in its place
+    rather than at the end. The table itself is Name, telemetry, then labels."""
+    annotations, telemetry, tmp = one_transect
+    labels = _labelset(tmp_path / "labelset.json",
+                       ["SU_peb", "AA_first", "KE_sugar", "ZZ_last"])
+    out = tmp / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 labelset_path=labels, dry_run=False)
+    assert result.labels == sorted(result.labels)
+    header = next(csv.reader(out.open(encoding="utf-8")))
+    assert header[0] == "Name"
+    in_file = [c for c in header if c in set(result.labels)]
+    assert in_file == sorted(result.labels)
+    assert in_file[0] == "AA_first"
+
+
+def test_without_a_labelset_nothing_changes(one_transect):
+    """The published tables were built this way; it stays the default."""
+    annotations, telemetry, tmp = one_transect
+    out = tmp / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 dry_run=False)
+    assert result.filled == []
+    assert result.labelset_source is None
+
+
+# --------------------------------------------------------------------------
+#  Aliases, and saying where a row was measured
+# --------------------------------------------------------------------------
+
+
+def test_a_short_spelling_folds_into_the_labelset_one(tmp_path: Path):
+    """Two columns that each read half the truth is the thing to avoid."""
+    annotations = _annotations(tmp_path / "a.csv",
+                               [("a.jpg", "RE_fil"), ("a.jpg", "RE_filam"),
+                                ("a.jpg", "GR_fil"), ("a.jpg", "BR_fil")])
+    telemetry = _telemetry(tmp_path / "t.csv", [("2024-10-08", "10:07:01")])
+    out = tmp_path / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 dry_run=False)
+    assert result.folded == {"RE_fil": 1, "GR_fil": 1, "BR_fil": 1}
+    assert "RE_fil" not in result.labels
+    row = next(csv.DictReader(out.open(encoding="utf-8")))
+    assert float(row["RE_filam"]) == 0.5          # both points, one column
+    assert float(row["GR_filam"]) == 0.25
+
+
+def test_folding_happens_before_the_grouping(tmp_path: Path):
+    """Folding after would leave two half-columns to add up by hand."""
+    annotations = _annotations(tmp_path / "a.csv",
+                               [("a.jpg", "RE_fil")] * 3
+                               + [("a.jpg", "SU_peb")])
+    telemetry = _telemetry(tmp_path / "t.csv", [("2024-10-08", "10:07:01")])
+    out = tmp_path / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 dry_run=False)
+    assert result.labels == ["RE_filam", "SU_peb"]
+    row = next(csv.DictReader(out.open(encoding="utf-8")))
+    assert float(row["RE_filam"]) == 0.75
+
+
+def test_every_row_says_which_transect_it_came_from(tmp_path: Path):
+    annotations = _annotations(tmp_path / "2024_10_08_10-07-01.csv",
+                               [("2024_10_08_10-07-01.jpg", "KE_sugar")])
+    telemetry = _telemetry(tmp_path / "CNL_S24_T3.csv",
+                           [("2024-10-08", "10:07:01")])
+    out = tmp_path / "cover.csv"
+    result = percent_cover.build([annotations], [telemetry], out,
+                                 site_name="Centennial Park",
+                                 transect_prefix="CNL_S24", dry_run=False)
+    row = next(csv.DictReader(out.open(encoding="utf-8")))
+    assert row["Site_name"] == "Centennial Park"
+    assert row["Transect_number"] == "3"
+    assert row["Transect_ID"] == "CNL_S24_T3"
+    assert set(result.stamped) == set(percent_cover.STAMP_COLUMNS)
+
+
+def test_each_telemetry_file_keeps_its_own_transect(tmp_path: Path):
+    """Six transects in one table, and the stacking is where it would be lost."""
+    annotations = _annotations(
+        tmp_path / "a.csv", [("2024_10_08_10-07-01.jpg", "KE_sugar"),
+                             ("2024_10_08_11-07-01.jpg", "SU_peb")])
+    t1 = _telemetry(tmp_path / "CNL_S24_T1.csv", [("2024-10-08", "10:07:01")])
+    t2 = _telemetry(tmp_path / "CNL_S24_T6.csv", [("2024-10-08", "11:07:01")])
+    out = tmp_path / "cover.csv"
+    percent_cover.build([annotations], [t1, t2], out,
+                        transect_prefix="CNL_S24", dry_run=False)
+    by_image = {r["Name"]: r for r in csv.DictReader(out.open(encoding="utf-8"))}
+    assert by_image["2024_10_08_10-07-01.jpg"]["Transect_ID"] == "CNL_S24_T1"
+    assert by_image["2024_10_08_11-07-01.jpg"]["Transect_ID"] == "CNL_S24_T6"
+
+
+def test_telemetry_that_already_says_is_left_alone(tmp_path: Path):
+    """CNL_S24 carries its own; overwriting a published column on the
+    strength of a file name would be a guess replacing a fact."""
+    annotations = _annotations(tmp_path / "a.csv",
+                               [("2024_10_08_10-07-01.jpg", "KE_sugar")])
+    path = tmp_path / "CNL_S24_T3.csv"
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Date", "Time", "Site_name", "Transect_number",
+                         "Transect_ID", "Depth"])
+        writer.writerow(["2024-10-08", "10:07:01", "Centennial Park", 3,
+                         "CNL_S24_T3", 8.2])
+    out = tmp_path / "cover.csv"
+    result = percent_cover.build([annotations], [path], out,
+                                 site_name="Wrong Place",
+                                 transect_prefix="XXX_S99", dry_run=False)
+    row = next(csv.DictReader(out.open(encoding="utf-8")))
+    assert row["Site_name"] == "Centennial Park"
+    assert row["Transect_ID"] == "CNL_S24_T3"
+    assert result.stamped == []
+
+
+def test_without_a_prefix_the_id_is_the_file_name(tmp_path: Path):
+    """Still unique, still true. A blank would not be."""
+    annotations = _annotations(tmp_path / "a.csv",
+                               [("2024_10_08_10-07-01.jpg", "KE_sugar")])
+    telemetry = _telemetry(tmp_path / "2024_10_08_T1.csv",
+                           [("2024-10-08", "10:07:01")])
+    out = tmp_path / "cover.csv"
+    percent_cover.build([annotations], [telemetry], out, dry_run=False)
+    row = next(csv.DictReader(out.open(encoding="utf-8")))
+    assert row["Transect_ID"] == "2024_10_08_T1"
+    assert row["Transect_number"] == "1"

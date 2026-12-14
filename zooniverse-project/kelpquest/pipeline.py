@@ -877,10 +877,18 @@ def run_percent_cover(ctx: Context, progress: Progress | None = None,
         outcome = cover_mod.build(
             cfg.cover.annotation_csvs, cfg.cover.telemetry_csvs, target,
             exclude_labels=cfg.cover.exclude_labels,
+            labelset_path=cfg.cover.labelset or cfg.classify.labelset,
+            site_name=cfg.cover.site_name or cfg.site_name,
+            transect_prefix=(cfg.cover.transect_prefix
+                             or cfg.transect_id_prefix),
             dry_run=ctx.preview, progress=progress, cancel=cancel)
 
         res.counts = {"images": outcome.images, "points": outcome.points,
                       "labels": len(outcome.labels)}
+        if outcome.filled:
+            res.counts["none here"] = len(outcome.filled)
+        if outcome.folded:
+            res.counts["folded"] = sum(outcome.folded.values())
         if outcome.unmatched:
             res.counts["no telemetry"] = outcome.unmatched
         if outcome.review_points:

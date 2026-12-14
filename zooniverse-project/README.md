@@ -419,6 +419,90 @@ An image whose second has no telemetry row is kept, with empty telemetry
 columns and a count in the warnings. Dropping it would quietly shrink the
 transect.
 
+#### Every category, in every transect
+
+Without a labelset the columns are whatever labels the annotations happened
+to use. The published `CNL_S24` table has **26 of the labelset's 34**: no
+`SG` column, because nobody saw seagrass at Centennial in 2024. Stack that
+with a transect that did and pandas fills the gap with blanks — when the
+honest value is zero. Every point was classified into exactly one category;
+seagrass was looked for on all 22,948 of them and found on none. Absent means
+"this file does not answer the question". Zero is the measurement.
+
+So give the stage `labelset_toolbox_zooniverse.json` and every category in it
+gets a column, zero where the transect recorded none:
+
+```
+445 point(s) folded into the labelset's spelling:
+  GR_fil -> GR_filam (9), RE_fil -> RE_filam (436)
+34 category column(s) from labelset_toolbox_zooniverse.json:
+  29 recorded here, 5 written as zero.
+  none in this transect: RE_encrust, BR_acid, BR_encrust, KE_ribbon, SG
+```
+
+Columns stay alphabetical among themselves, which is what the grouping
+produced and so what the published tables already use — a filled column lands
+in its place rather than at the end. The proportions are untouched: zeros add
+nothing, and every row still sums to 1.
+
+A label the run **excludes** gets no column either, not even a zero one. Half
+a rule would be worse than none: the point is that every transect's table has
+the same columns, and an excluded label is absent from all of them. So
+ticking *leave out `Review`* removes it everywhere, and leaving it unticked
+gives every table a `Review` column — 0.00 wherever the transect is clean.
+
+A label in the annotations that the **labelset does not have** is kept,
+counted, and reported as a warning. Dropping a point because a file is out of
+date would change the denominator of every other class.
+
+#### The short spellings
+
+Toolbox sessions have used both spellings of the filamentous classes, so
+Centennial 2024 records 436 points as `RE_fil` and 9 as `GR_fil` where the
+labelset says `RE_filam` and `GR_filam`. Left alone that is two columns each
+reading half the truth, and a `RE_filam` column filled with zeros that are
+only zero because the data says it differently.
+
+A small alias table folds them, **before** the grouping so the counts merge:
+
+| In the annotations | Counted as |
+| --- | --- |
+| `GR_fil` | `GR_filam` |
+| `RE_fil` | `RE_filam` |
+| `BR_fil` | `BR_filam` |
+
+The run says how many it folded. Anything else the labelset does not have
+still comes back as a warning rather than being folded silently — the table
+is for spellings known to mean the same thing, not a place to bury a label
+nobody has looked at.
+
+#### Where was this measured
+
+A table of cover numbers that cannot say which transect it came from is hard
+to use later, so every row carries `Site_name`, `Transect_number` and
+`Transect_ID`.
+
+Only the hand-renamed `CNL_S24_T*` telemetry has those columns. The
+flight-ops output they were made from does not, and neither does any other
+site — so the stage fills in whichever are missing:
+
+- **`Transect_number`** is the `T<n>` the telemetry file's name ends with.
+  `CNL_S24_T3`, `2025_01_06_S6_T1` and `2024_10_08_T1` all end the same way.
+- **`Transect_ID`** is the prefix on the page plus that number —
+  `CNL_S24` + `T3`. Without a prefix it is the file's own stem, which is at
+  least unique and true.
+- **`Site_name`** is the one on the page. A site-season table is one site by
+  definition, so a single value does.
+
+Each telemetry file is stamped as it is read, before they are stacked —
+which is the moment the transect would otherwise be lost, and the reason six
+transects can share one table and still say which row is which.
+
+> Telemetry that already carries a column keeps its own values. Overwriting a
+> published column on the strength of a file name would be a guess replacing
+> a fact. Run against the raw flight-ops CSVs, the derivation reproduces
+> Centennial's hand-made identity exactly: `CNL_S24_T1`–`T6`, Centennial Park.
+
 #### Cleaning: the points nobody has settled
 
 `Review` is what the rules leave on a point no workflow could resolve. It is

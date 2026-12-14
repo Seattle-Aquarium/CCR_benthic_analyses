@@ -23,6 +23,12 @@ table is one row per image across a whole site -- the finalized ``CNL_S24``
 table is Centennial's six 2024 transects together -- and concatenating before
 grouping is what makes that one table rather than six.
 
+A labelset turns the table from "what this transect happened to contain"
+into "every category, measured". Without one the columns are whatever labels
+the annotations used, so a transect with no seagrass has no ``SG`` column at
+all -- and stacking it with one that does gives blanks where the honest value
+is zero. Seagrass was looked for on every point of both.
+
 **The annotations wanted here are the finalized ones**: exported from Toolbox
 after the Zooniverse answers have been brought back in (stage 8) and a person
 has settled whatever was left. Run on an unfinished set, every point still
@@ -33,12 +39,14 @@ class, which is why the result reports how many of those there were.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .labelset import Labelset
 from .logging_setup import get_logger
 
 log = get_logger("cover")
@@ -59,6 +67,33 @@ REVIEW_LABEL = "Review"
 #: Where the unfinished points are listed, for working through in Toolbox.
 REVIEW_NAME = "points_needing_review.csv"
 
+#: Short codes that mean a label the labelset spells out in full. Toolbox
+#: sessions have used both, so Centennial 2024 counts filamentous red algae
+#: as `RE_fil` -- 1.9% of every point in the site-season -- while the
+#: labelset calls it `RE_filam`. Left alone, one site-season's column does
+#: not line up with another's, and the labelset fills `RE_filam` with zeros
+#: that are only zero because the data says it differently.
+#:
+#: Folding happens before the grouping, so the counts merge rather than
+#: ending up in two columns that each read half the truth.
+ALIASES = {
+    "GR_fil": "GR_filam",
+    "RE_fil": "RE_filam",
+    "BR_fil": "BR_filam",
+}
+
+#: What every row needs to say which transect it came from. The telemetry
+#: carries these only where somebody added them by hand -- the Centennial
+#: `CNL_S24_T*` files have them, the flight-ops output they were made from
+#: does not, and neither does any other site -- so the stage fills in
+#: whichever are missing rather than leaving a table of cover numbers that
+#: cannot say where it was measured.
+STAMP_COLUMNS = ("Site_name", "Transect_number", "Transect_ID")
+
+#: The transect number at the end of a telemetry file's name:
+#: `CNL_S24_T3` -> 3, `2025_01_06_S6_T1` -> 1.
+_TRANSECT_RE = re.compile(r"T(\d+)\s*$", re.IGNORECASE)
+
 
 @dataclass
 class CoverResult:
@@ -71,6 +106,18 @@ class CoverResult:
     telemetry_rows: int = 0
     duplicate_telemetry: int = 0
     labels: list[str] = field(default_factory=list)
+    #: Labels in the labelset that this transect never recorded, written as
+    #: columns of zero so every transect's table has the same shape.
+    filled: list[str] = field(default_factory=list)
+    #: Short code -> how many points were folded into its full spelling.
+    folded: dict[str, int] = field(default_factory=dict)
+    #: Which identity columns this run had to add, because the telemetry
+    #: did not carry them.
+    stamped: list[str] = field(default_factory=list)
+    #: Labels in the annotations that the labelset does not have. Kept and
+    #: counted -- dropping a point because a file is out of date would
+    #: change the denominator of every other class.
+    unlisted: list[str] = field(default_factory=list)
     #: label -> share of all points, for the summary.
     label_share: dict[str, float] = field(default_factory=dict)
     #: How many points are still `Review`, and which images hold them.
@@ -78,6 +125,8 @@ class CoverResult:
     review_images: dict[str, int] = field(default_factory=dict)
     #: Where those points were listed, so they can be worked through.
     review_csv: Path | None = None
+    #: The labelset the categories came from, if one was given.
+    labelset_source: Path | None = None
     excluded: list[str] = field(default_factory=list)
     dry_run: bool = False
     cancelled: bool = False
@@ -183,10 +232,120 @@ def suggest_name(annotation_csvs: Sequence[str | Path] = (),
     return default_csv_name(), "nothing yet - choose the annotations"
 
 
+def transect_of(telemetry_csv: str | Path) -> tuple[str, str]:
+    """(transect number, file stem) for one telemetry file.
+
+    The number is the `T<n>` the file name ends with, which is the one part
+    of a transect's identity every naming convention here agrees on --
+    `CNL_S24_T3`, `2025_01_06_S6_T1` and `2024_10_08_T1` all end the same
+    way.
+    """
+    stem = Path(telemetry_csv).stem
+    match = _TRANSECT_RE.search(stem)
+    return (match.group(1) if match else ""), stem
+
+
+def _stamp_identity(frame, telemetry_csv, site_name: str, prefix: str,
+                    result: CoverResult):
+    """Give each telemetry row the transect it belongs to.
+
+    Only where the telemetry does not already say. The Centennial files do,
+    and the published table takes `Site_name` and `Transect_ID` straight
+    from them -- overwriting those with something derived from a file name
+    would change a published column on the strength of a guess.
+    """
+    number, stem = transect_of(telemetry_csv)
+    supplied = {
+        "Site_name": site_name,
+        "Transect_number": number,
+        "Transect_ID": (f"{prefix.rstrip('_')}_T{number}"
+                        if prefix and number else stem),
+    }
+    for column in STAMP_COLUMNS:
+        if column in frame.columns:
+            continue
+        frame[column] = supplied[column]
+        if column not in result.stamped:
+            result.stamped.append(column)
+    # Where the published tables put them: straight after the timestamp,
+    # before the instrument columns.
+    lead = [c for c in ("Date", "Time") if c in frame.columns]
+    rest = [c for c in frame.columns
+            if c not in lead and c not in STAMP_COLUMNS]
+    return frame[lead + list(STAMP_COLUMNS) + rest]
+
+
+def _fold_aliases(points, result: CoverResult):
+    """Merge the short spellings into the ones the labelset uses."""
+    hits = points["Label"].isin(ALIASES)
+    total = int(hits.sum())
+    if not total:
+        return points
+    result.folded = {str(k): int(v) for k, v
+                     in points.loc[hits, "Label"].value_counts().items()}
+    points = points.copy()
+    points.loc[hits, "Label"] = points.loc[hits, "Label"].map(ALIASES)
+    result.lines.append(
+        f"{total:,} point(s) folded into the labelset's spelling: "
+        + ", ".join(f"{k} -> {ALIASES[k]} ({v:,})"
+                    for k, v in sorted(result.folded.items())))
+    return points
+
+
+def _fill_from_labelset(cover, labelset_path, excluded: Sequence[str],
+                        result: CoverResult):
+    """Give every label in the labelset a column, zero where it never appeared.
+
+    An absent column and a column of zeros say different things. Absent means
+    "this file does not answer the question"; zero means "we looked at every
+    point and found none". The second is the true one -- every point was
+    classified into exactly one of these categories -- and it is the one that
+    lets a season's transects be stacked without pandas inventing blanks.
+
+    Columns stay in alphabetical order, which is what the grouping produced
+    and so what the already-published tables use. A filled column slots into
+    its place among them rather than landing at the end.
+    """
+    labels = Labelset.load(labelset_path)
+    result.labelset_source = Path(labelset_path)
+    skip = {str(c).strip() for c in excluded}
+    # A label the run excluded does not get a column of zeros either: the
+    # point of the rule is that every transect's table has the same columns,
+    # and an excluded label is absent from all of them.
+    wanted = [lab.code for lab in labels.labels if lab.code not in skip]
+
+    result.filled = [c for c in wanted if c not in cover.columns]
+    for code in result.filled:
+        cover[code] = 0.0
+    result.unlisted = sorted(c for c in cover.columns
+                             if c != "Name" and c not in labels)
+
+    cover = cover[["Name"] + sorted(c for c in cover.columns if c != "Name")]
+    result.lines.append(
+        f"{len(wanted):,} category column(s) from "
+        f"{Path(labelset_path).name}: {len(wanted) - len(result.filled):,} "
+        f"recorded here, {len(result.filled):,} written as zero.")
+    if result.filled:
+        shown = ", ".join(result.filled[:8])
+        more = (f" … and {len(result.filled) - 8} more"
+                if len(result.filled) > 8 else "")
+        result.lines.append(f"  none in this transect: {shown}{more}")
+    if result.unlisted:
+        result.warnings.append(
+            f"{len(result.unlisted)} label(s) in the annotations are not in "
+            f"the labelset ({', '.join(result.unlisted[:6])}). They are kept "
+            "and counted — dropping them would change the denominator of "
+            "every other class — but the labelset is out of date.")
+    return cover
+
+
 def build(annotation_csvs: Sequence[str | Path],
           telemetry_csvs: Sequence[str | Path],
           output_csv: str | Path,
           exclude_labels: Sequence[str] = (),
+          labelset_path: str | Path = "",
+          site_name: str = "",
+          transect_prefix: str = "",
           dry_run: bool = True,
           progress: Callable[[float, str], None] | None = None,
           cancel: threading.Event | None = None) -> CoverResult:
@@ -217,6 +376,7 @@ def build(annotation_csvs: Sequence[str | Path],
     result.points = len(points)
     result.lines.append(
         f"{len(points):,} annotation point(s) from {len(annotations)} file(s).")
+    points = _fold_aliases(points, result)
 
     # Counted before anything is excluded, so the number describes the data
     # rather than the options. This is the cleaning step: a point still
@@ -255,12 +415,27 @@ def build(annotation_csvs: Sequence[str | Path],
     if progress:
         progress(0.4, "Counting points per image…")
     cover = tool.annotations_to_percent_cover(points)
+    if labelset_path:
+        cover = _fill_from_labelset(cover, labelset_path, excluded, result)
     result.labels = [c for c in cover.columns if c != "Name"]
 
     if progress:
         progress(0.6, "Reading the telemetry…")
-    telemetry = tool._load_and_concat_csvs(
-        [str(p) for p in telemetry_paths], "telemetry")
+    # One file at a time, because which transect a row belongs to is known
+    # from the file it came out of and is lost the moment they are stacked.
+    import pandas as pd
+
+    frames = [
+        _stamp_identity(
+            tool._load_and_concat_csvs([str(path)], "telemetry"),
+            path, site_name, transect_prefix, result)
+        for path in telemetry_paths
+    ]
+    telemetry = pd.concat(frames, ignore_index=True)
+    if result.stamped:
+        result.lines.append(
+            f"Identity added from the file names: "
+            f"{', '.join(result.stamped)}.")
 
     if progress:
         progress(0.8, "Joining the telemetry…")

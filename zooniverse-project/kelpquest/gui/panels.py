@@ -111,9 +111,7 @@ class TransectPanel(StagePanel):
     key = "transect"
     title = "1.  Transect folder"
     subtitle = ("Point at the folder of edited stills for one transect, and "
-                "confirm what was found. These values are stamped on every "
-                "subject and written into every sheet, so a wrong one is only "
-                "discovered much later.")
+                "confirm what was found.")
     run_text = "Scan folder"
     can_check = False
 
@@ -846,9 +844,7 @@ class UploadPanel(StagePanel):
     key = "upload"
     title = "5.  Upload to Zooniverse"
     subtitle = ("The one step that leaves this machine. A check lists what "
-                "would go up without contacting Zooniverse; committing names "
-                "the subject set and the count first, because a subject set "
-                "cannot be un-created and volunteers start on it immediately.")
+                "would go up without contacting Zooniverse.")
     run_text = "Upload to Zooniverse"
     check_text = "Check only — do not upload"
 
@@ -1057,10 +1053,9 @@ class ExportPanel(StagePanel):
         c3 = self.card(
             "Don't download what you already have",
             "The multiple-choice and expert sets are shared by the whole "
-            "project, so working through transects one at a time their "
-            "exports are the same file every time — and the big one takes "
-            "minutes for Zooniverse to build. Only the transect's own yes/no "
-            "set is new.")
+            "project — and the big one takes"
+            "minutes for Zooniverse to build."
+            "If the export is already in the folder, it can be reused.")
         self.reuse = ctk.BooleanVar(value=False)
         checkbox(c3.body, "Reuse exports already in the folder",
                  command=self._reuse_toggled, variable=self.reuse).grid(
@@ -1269,9 +1264,7 @@ class RetirePanel(StagePanel):
     title = "7.  Retire in Zooniverse"
     subtitle = ("When a transect's remaining work is going to be finished in "
                 "Toolbox, stop Zooniverse serving its subjects. Volunteers "
-                "then spend their time on transects nobody has settled, "
-                "rather than on points whose answer is already decided "
-                "somewhere else.")
+                "then spend their time on subjects nobody has settled.")
     run_text = "Retire these subjects"
     check_text = "Check only — change nothing on Zooniverse"
 
@@ -1446,7 +1439,7 @@ class RetirePanel(StagePanel):
         """Every workflow, which is the answer whenever a transect is done.
 
         A subject is only out of circulation when every workflow that could
-        serve it has retired it, and the project's workflow list is short.
+        serve it has retired it.
         """
         found = self._project_workflows()
         if not found:
@@ -1594,7 +1587,7 @@ class RetirePanel(StagePanel):
 class RejoinPanel(StagePanel):
     key = "rejoin"
     title = "8.  Rejoin to Toolbox"
-    subtitle = ("Apply the label rules to everything the volunteers said, "
+    subtitle = ("Apply the Caesar label rules, "
                 "write the Toolbox import, and report where every point "
                 "stands: settled, still being classified, or waiting for a "
                 "person in Toolbox.")
@@ -2091,8 +2084,8 @@ class PercentCoverPanel(StagePanel):
             "Finalized Toolbox annotations",
             "One row per point — the export taken from Toolbox once stage "
             "7's import has been reviewed and the leftover points settled. "
-            "Several files are concatenated before grouping, which is how a "
-            "whole site-season becomes one table.")
+            "Several files can be concatenated before grouping, so a "
+            "whole site or field season can become one table.")
         self.annotations = FileListField(
             c1.body, "Annotation CSVs", title="Select Toolbox annotation CSVs",
             on_change=self._inputs_changed)
@@ -2108,14 +2101,41 @@ class PercentCoverPanel(StagePanel):
             c2.body, "Telemetry CSVs", title="Select transect telemetry CSVs",
             on_change=self._inputs_changed)
         self.telemetry.grid(row=0, column=0, sticky="ew")
+        self.site_name = Field(c2.body, "Site name", width=240,
+                               caption_width=150,
+                               hint_text="Centennial Park")
+        self.site_name.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        self.transect_prefix = Field(c2.body, "Transect ID prefix", width=160,
+                                     caption_width=150, hint_text="CNL_S24",
+                                     validate=self._check_prefix)
+        self.transect_prefix.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        hint(c2.body, "Every row gets Site_name, "
+                      "Transect_number and Transect_ID. The number is read "
+                      "off each telemetry file's name; these two fill in the "
+                      "rest. Telemetry that already carries a column keeps "
+                      "its own values."
+             ).grid(row=3, column=0, sticky="ew", pady=(6, 0))
+
+        c25 = self.card(
+            "Which categories",
+            "The Toolbox labelset, so every category gets a column whether "
+            "or not this transect recorded any of it")
+        self.labelset = PathField(
+            c25.body, "Labelset JSON", kind="file",
+            title="Select the Toolbox labelset",
+            filetypes=(("JSON", "*.json"),), caption_width=150,
+            on_change=self._labelset_changed)
+        self.labelset.grid(row=0, column=0, sticky="ew")
+        hint(c25.body, "Leave it empty and the columns are whatever labels "
+                       "these annotations happen to use. Using a labelset is safer, because it is the same one the rules map to."
+             ).grid(row=1, column=0, sticky="ew", pady=(6, 0))
 
         c3 = self.card(
             "Still to clean",
             "A point left on 'Review' is unfinished work — the rules could "
             "not settle it and nobody has since. Counted as it stands, it "
             "sits in the denominator and makes every real class on that "
-            "image read lower. ('unknown' is not this: it is a real finding "
-            "about the seafloor, and is always counted.)")
+            "image read lower.")
         self.review_box = textbox(c3.body, height=140)
         self.review_box.grid(row=0, column=0, sticky="ew")
         self.exclude_review = ctk.BooleanVar(value=False)
@@ -2131,10 +2151,7 @@ class PercentCoverPanel(StagePanel):
 
         c4 = self.card(
             "Where it goes",
-            "The name is taken from the annotation files chosen above, not "
-            "from the transect set up in stage 1 — this stage is usually run "
-            "on its own, long after, and often for a transect this copy of "
-            "the app never patched. Edit it and it stays as you left it.")
+            "The name is taken from the annotation files chosen above.")
         self.output = PathField(
             c4.body, "Output folder", kind="folder",
             title="Where should the percent-cover table go?",
@@ -2157,6 +2174,32 @@ class PercentCoverPanel(StagePanel):
     def _inputs_changed(self) -> None:
         if hasattr(self, "name_note"):
             self._update_name()
+
+    def _check_prefix(self, text: str) -> tuple[bool, str]:
+        """Show the id this would build, from the first telemetry file."""
+        files = self.telemetry.get()
+        number, stem = (percent_cover.transect_of(files[0]) if files
+                        else ("", ""))
+        prefix = text.strip().rstrip("_")
+        if not prefix:
+            return False, (f"without one the id is the file name ({stem})"
+                           if stem else "without one the id is the file name")
+        if not number:
+            return True, "no T-number in that file name; the id is its stem"
+        return True, f"{prefix}_T{number}"
+
+    def _labelset_changed(self, path: str) -> None:
+        if not path:
+            self.labelset.note("columns will be whatever these annotations "
+                               "use")
+            return
+        try:
+            ls = labelset.Labelset.load(path)
+        except (OSError, ValueError) as exc:
+            self.labelset.note(str(exc)[:70], ok=False)
+            return
+        self.labelset.note(f"{len(ls)} categories, each one a column",
+                           ok=True)
 
     def _name_edited(self) -> None:
         """Typed over our suggestion, so stop suggesting."""
@@ -2199,6 +2242,11 @@ class PercentCoverPanel(StagePanel):
         self.output.set(c.output_dir or
                         (str(Path(c.annotation_csvs[0]).parent)
                          if c.annotation_csvs else self.cfg.output_dir))
+        self.labelset.set(c.labelset or self.cfg.classify.labelset
+                          or str(labelset.find_default() or ""))
+        self.site_name.set(c.site_name or self.cfg.site_name)
+        self.transect_prefix.set(c.transect_prefix
+                                 or self.cfg.transect_id_prefix)
         self.file_name.set(c.output_name)
         # What we would have suggested for these same inputs. A saved name
         # that matches is ours and may be refreshed; anything else was typed
@@ -2226,6 +2274,9 @@ class PercentCoverPanel(StagePanel):
         c = self.cfg.cover
         c.annotation_csvs = self.annotations.get()
         c.telemetry_csvs = self.telemetry.get()
+        c.labelset = self.labelset.get()
+        c.site_name = self.site_name.get()
+        c.transect_prefix = self.transect_prefix.get()
         c.output_dir = self.output.get()
         c.output_name = self.output_name()
         c.exclude_labels = ([percent_cover.REVIEW_LABEL]
@@ -2242,6 +2293,9 @@ class PercentCoverPanel(StagePanel):
         for path in self.annotations.get() + self.telemetry.get():
             if not Path(path).is_file():
                 return f"There is no file at {path}."
+        chosen = self.labelset.get()
+        if chosen and not Path(chosen).is_file():
+            return f"There is no labelset at {chosen}."
         if not self.output.get():
             return "Choose where the percent-cover table should go."
         name = self.file_name.get()

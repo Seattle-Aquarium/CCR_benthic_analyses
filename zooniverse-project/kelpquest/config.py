@@ -205,6 +205,19 @@ class PercentCoverSettings:
 
     annotation_csvs: list[str] = field(default_factory=list)
     telemetry_csvs: list[str] = field(default_factory=list)
+    #: The Toolbox labelset, so every category gets a column whether or not
+    #: this transect recorded any of it. Its own setting rather than the one
+    #: on the Classify page: this stage is routinely the only one run, and a
+    #: season's tables have to agree on their columns even when the labelset
+    #: has gained a label since.
+    labelset: str = ""
+    #: Stamped onto every row where the telemetry does not already carry it,
+    #: so a table of cover numbers can say where it was measured. A
+    #: site-season table is one site by definition, so one value does.
+    site_name: str = ""
+    #: `CNL_S24` -> `CNL_S24_T3`, with the number read off each telemetry
+    #: file's name. Empty falls back to the file's own stem.
+    transect_prefix: str = ""
     output_dir: str = ""
     #: The file to write. Suggested from the annotation files chosen here,
     #: not from stage 1's transect id: this stage is routinely run on a
