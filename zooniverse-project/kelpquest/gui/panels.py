@@ -1380,9 +1380,9 @@ class ExportPanel(StagePanel):
         self.reuse_note.grid(row=2, column=0, sticky="ew", pady=(8, 0))
 
         c2 = self.card("Where to save them",
-                       "One CSV per subject set, plus a combined one with "
-                       "duplicate classifications dropped. The combined file "
-                       f"is what {pipeline.refer('rejoin')} reads.")
+                       "One CSV per subject set, plus a combined one. The "
+                       f"combined file is what {pipeline.refer('rejoin')} "
+                       "reads.")
         self.output = PathField(
             c2.body, "Export folder", kind="folder",
             title="Where should the exports go?")
@@ -1392,6 +1392,22 @@ class ExportPanel(StagePanel):
                               caption_width=150,
                               validate=lambda s: (True, "the next step reads this"))
         self.combined.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.why(c2,
+                 "A subject that is a member of two sets comes back in both "
+                 "of their exports, so combining them would count its votes "
+                 "twice. The combined file keeps one row per "
+                 "classification_id, which is Zooniverse's own id for a "
+                 "single act of classifying — so what gets dropped is "
+                 "literally the same record arriving twice.\n\n"
+                 "It does NOT drop one person voting twice on the same "
+                 "subject. Those are two separate classifications with two "
+                 "ids, and both are kept and both count. That is rare but "
+                 "real: on the December multi-choice export, 849 "
+                 "(subject, person) pairs had more than one vote, 1,504 "
+                 "extra votes out of 142,613 — and collapsing them to one "
+                 "vote each moved the multi-choice verdict for 14 subjects "
+                 "out of 17,547.",
+                 "What counts as a duplicate")
         hint(c2.body, "Add a row to the Export Log sheet in tracker.xlsx "
                       "afterwards.").grid(row=2, column=0, sticky="ew",
                                           pady=(6, 0))

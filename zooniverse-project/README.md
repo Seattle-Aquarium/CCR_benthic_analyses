@@ -249,6 +249,22 @@ set plus a combined one, deduplicated on `classification_id` — a subject that
 belongs to two sets comes back in both exports, and counting its votes twice
 would push points over thresholds they had not earned.
 
+`classification_id` is Zooniverse's id for one act of classifying, so what the
+combine step drops is **literally the same record arriving twice**, not two
+similar ones. In particular it does *not* drop one person voting twice on the
+same subject: those are two separate classifications with two ids, and both are
+kept and both count toward the thresholds.
+
+That case is rare but real. On the December multi-choice export, 849
+(subject, named person) pairs carried more than one vote — 1,504 extra votes
+out of 142,613, from 187 people, with one person reaching 17 votes on a single
+subject. Collapsing each person to one vote per subject moves the multi-choice
+verdict for 14 subjects out of 17,547: four lose consensus, ten gain it, and
+none changes which label won. So it is worth knowing about and not worth
+correcting for. Anonymous rows are left out of that calculation on purpose —
+`not-logged-in-<hash>` is an IP hash, so two rows sharing one can be two
+different people, and collapsing them would be the bigger error.
+
 ### Don't download the same 200 MB twice
 
 The multiple-choice and expert sets are shared by the whole project, so working
@@ -479,6 +495,24 @@ So the workbook's rows say what they can actually support:
 |---|---|
 | Retired in every workflow it has been classified in | Every workflow with rows in this file has retired it |
 | Still active in a workflow it has been classified in | At least one such workflow has not |
+
+`Still Active In` being `—` therefore means "nothing in this file is still
+collecting votes", not "nothing anywhere is".
+
+Per subject, the **Subject Summary** sheet names them rather than counting
+them. `Retired In` and `Still Active In` list the workflows a subject has been
+classified in, split by whether each has retired it, in the order a subject
+meets them:
+
+| Retired In | Still Active In | Means |
+|---|---|---|
+| Yes/No public, Multi-choice public | Yes/No expert | Denied by the crowd, scored in Multi-choice, now with an expert |
+| Yes/No public | — | Zooniverse is finished with everything it has seen |
+| — | Yes/No public | Still collecting votes in the first stage |
+
+The four names come from the workflow IDs, not from the workflow titles, which
+carry a version (`Yes/No - Part 2`) and read badly in a list. A workflow in
+none of the four groups is listed under its own title rather than dropped.
 
 Both are read off `subject_data.retired`, which Zooniverse stamps as it stands
 when the export is built — the same value on every row for that subject and

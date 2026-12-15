@@ -284,3 +284,76 @@ def test_the_warning_is_above_the_numbers_it_undermines():
 
     assert "Check the export" in first
     assert "Multiple Choice" in str(overview.iloc[0]["Value"])
+
+
+# --------------------------------------------------------------------------
+#  Which workflows, by name
+# --------------------------------------------------------------------------
+#
+# "Retired in every workflow seen" was true and useless: it did not say
+# whether a subject was finished or sitting in an expert queue, which is the
+# difference between Toolbox work and somebody else's work.
+
+
+def test_each_workflow_gets_the_name_people_use():
+    a = _analyser()
+    assert a.stage_label(32022) == "Yes/No public"
+    assert a.stage_label(31534) == "Yes/No expert"
+    assert a.stage_label(32023) == "Multi-choice public"
+    assert a.stage_label(31535) == "Multi-choice expert"
+
+
+def test_an_unknown_workflow_is_listed_not_dropped():
+    """A workflow added tomorrow should still appear, under its own name."""
+    a = _analyser()
+    assert a.stage_label(99999, "Brand New Workflow") == "Brand New Workflow"
+    assert a.stage_label(99999) == "workflow 99999"
+
+
+def test_retired_and_active_are_listed_separately():
+    a = _analyser()
+    rows = _frame([
+        {"subject_ids": "1", "workflow_id": 32022,
+         "workflow_name": "Yes/No - Part 2", "is_retired": True},
+        {"subject_ids": "1", "workflow_id": 32023,
+         "workflow_name": "Multiple Choice - Part 2", "is_retired": True},
+        {"subject_ids": "1", "workflow_id": 31534,
+         "workflow_name": "Yes/No - Expert review", "is_retired": False},
+    ])
+
+    retired, active = a.stages_named(rows)
+
+    assert retired == "Yes/No public, Multi-choice public"
+    assert active == "Yes/No expert"
+
+
+def test_the_names_read_in_the_order_a_subject_meets_them():
+    """Alphabetical would put Multi-choice before Yes/No, which is backwards
+    and makes two subjects' rows hard to compare at a glance."""
+    a = _analyser()
+    rows = _frame([
+        {"subject_ids": "1", "workflow_id": 31535,
+         "workflow_name": "m-exp", "is_retired": True},
+        {"subject_ids": "1", "workflow_id": 32022,
+         "workflow_name": "yn", "is_retired": True},
+        {"subject_ids": "1", "workflow_id": 32023,
+         "workflow_name": "m", "is_retired": True},
+        {"subject_ids": "1", "workflow_id": 31534,
+         "workflow_name": "yn-exp", "is_retired": True},
+    ])
+
+    retired, _active = a.stages_named(rows)
+
+    assert retired == ("Yes/No public, Yes/No expert, "
+                       "Multi-choice public, Multi-choice expert")
+
+
+def test_nothing_retired_says_so_rather_than_leaving_a_blank():
+    a = _analyser()
+    rows = _frame([{"subject_ids": "1", "workflow_id": 32022,
+                    "workflow_name": "Yes/No - Part 2", "is_retired": False}])
+
+    retired, active = a.stages_named(rows)
+
+    assert retired == "\u2014"
+    assert active == "Yes/No public"

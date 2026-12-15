@@ -100,6 +100,61 @@ YESNO_EXPERT_WORKFLOW_IDS = {31534}          # expert confirm/deny
 MULTI_WORKFLOW_IDS        = {30752, 32023}   # multiple-choice classification workflows
 MULTI_EXPERT_WORKFLOW_IDS = {31535}          # expert multiple-choice
 
+#: What each workflow is called in the workbook, in the order a subject meets
+#: them. The project's own workflow names carry a version ("Yes/No - Part 2")
+#: and read badly in a list, and a bare ID tells nobody anything, so a column
+#: that has to say *which* workflows a subject is retired in uses these.
+#: An ID in none of the sets above falls back to its own workflow_name, so a
+#: workflow added tomorrow is listed rather than dropped.
+STAGE_LABELS = (
+    (YESNO_WORKFLOW_IDS,        "Yes/No public"),
+    (YESNO_EXPERT_WORKFLOW_IDS, "Yes/No expert"),
+    (MULTI_WORKFLOW_IDS,        "Multi-choice public"),
+    (MULTI_EXPERT_WORKFLOW_IDS, "Multi-choice expert"),
+)
+
+
+def stage_label(workflow_id, workflow_name: str = "") -> str:
+    """A readable name for one workflow."""
+    try:
+        wid = int(workflow_id)
+    except (TypeError, ValueError):
+        wid = None
+    if wid is not None:
+        for ids, label in STAGE_LABELS:
+            if wid in ids:
+                return label
+    name = str(workflow_name or "").strip()
+    return name or f"workflow {workflow_id}"
+
+
+def stage_order(label: str) -> int:
+    """Pipeline position, so a list of labels reads in the order it happened."""
+    for i, (_ids, known) in enumerate(STAGE_LABELS):
+        if known == label:
+            return i
+    return len(STAGE_LABELS)
+
+
+def stages_named(frame) -> tuple[str, str]:
+    """(retired in, still active in) for one subject's rows.
+
+    Retirement is per workflow, so "retired" on its own is not a fact about a
+    subject -- it is a fact about a subject in a workflow. These two columns
+    say which, because "retired in every workflow seen" left somebody none the
+    wiser about whether a subject was finished or sitting in an expert queue.
+    """
+    retired, active = [], []
+    for wid, rows in frame.groupby("workflow_id"):
+        name = str(rows["workflow_name"].iloc[0]
+                   if "workflow_name" in rows.columns else "")
+        label = stage_label(wid, name)
+        (retired if bool(rows["is_retired"].max()) else active).append(label)
+    retired = sorted(set(retired), key=stage_order)
+    active = sorted(set(active), key=stage_order)
+    return (", ".join(retired) or "—", ", ".join(active) or "—")
+
+
 # ── Confirmation thresholds ─────────────────────────────────────────────────
 # Must mirror zooni_to_toolbox_annot.py exactly — "Verified" here is a
 # Zooniverse-side consensus decision and means the same thing "Verified"
@@ -959,12 +1014,21 @@ def build_subject_summary(flat: pd.DataFrame) -> pd.DataFrame:
                                   produce one automatically — bring this
                                   subject into Toolbox for a human decision.
 
-    "Zooniverse Status" is "Retired" only if the subject has been retired in
-    *every* tracked workflow/subject set it was sent to (won't receive any
-    more votes); otherwise "Active" (still circulating somewhere and could
-    still gain votes). A subject can show "Zooniverse — Needs More Votes" +
-    "Active" (genuinely still pending) or "Needs Toolbox Review" + "Retired"
-    (Zooniverse is done with it, but our threshold was never reached) —
+    "Retired In" and "Still Active In" name the workflows, because retirement
+    is per workflow and so "retired" on its own is not a fact about a subject
+    at all. A subject can be retired in Yes/No public and still active in
+    Yes/No expert, which is the pipeline working, not a dead end.
+
+    Both columns only cover workflows the subject has been *classified* in. A
+    subject sitting in a queue nobody has opened has no classifications, so it
+    appears in neither, and reads as finished with that stage. "Still Active
+    In" being "—" therefore means "nothing in this file is still collecting
+    votes", not "nothing anywhere is" — the report tool can ask Zooniverse the
+    second question directly.
+
+    A subject can show "Zooniverse — Needs More Votes" while still active
+    (genuinely pending) or "Needs Toolbox Review" while retired everywhere
+    seen (Zooniverse is done with it, but the threshold was never reached) —
     those are the two ends of the same axis.
     """
     rows = []
@@ -973,7 +1037,7 @@ def build_subject_summary(flat: pd.DataFrame) -> pd.DataFrame:
         # "any row retired" is just informational context for the reason/date
         # below — the authoritative retirement signal is zooniverse_retired_everywhere.
         retired_any = bool(g["is_retired"].any())
-        retired_everywhere = bool(r["zooniverse_retired_everywhere"])
+        retired_in, active_in = stages_named(g)
 
         top_answer = g["answer"].mode().iloc[0] if not g["answer"].empty else ""
 
@@ -988,7 +1052,8 @@ def build_subject_summary(flat: pd.DataFrame) -> pd.DataFrame:
             "Top Answer (most votes)":          top_answer,
             "Outcome":                          r["consensus_outcome"],
             "Outcome Detail":                   r["consensus_detail"],
-            "Zooniverse Status":                "Retired in every workflow seen" if retired_everywhere else "Active",
+            "Retired In":                       retired_in,
+            "Still Active In":                  active_in,
             "Retirement Reason":                r["retirement_reason"] if retired_any else "—",
             "Classifications at Retirement":    r["classifications_count_at_retire"] if retired_any else "—",
             "Retired At":                       str(r["retired_at"])[:19] if retired_any and r["retired_at"] else "—",
