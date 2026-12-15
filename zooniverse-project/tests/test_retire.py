@@ -280,12 +280,13 @@ def _stub_analyser(monkeypatch, flat):
 
 
 def test_a_pair_is_retired_if_any_of_its_rows_says_so(monkeypatch, tmp_path):
-    """The export snapshots the subject into every row.
+    """One disagreeing row is enough to leave a pair alone.
 
-    Rows written before Zooniverse retired the subject still say it was not
-    retired, so a row-by-row test would keep those early rows and offer the
-    pair again. Subject 1 was retired after its third vote; only subject 2 is
-    still live.
+    Real exports stamp one retirement state onto every row of a pair, so this
+    case does not arise today. It is pinned because the tool's safety rests
+    on never offering a pair Zooniverse has already retired, and that should
+    not depend on a field staying uniform. Subject 1 has one row saying
+    retired; only subject 2 is offered.
     """
     flat = _flat([
         {"subject_ids": "1", "workflow_id": "100",

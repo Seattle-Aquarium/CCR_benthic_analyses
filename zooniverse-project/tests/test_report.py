@@ -202,3 +202,85 @@ def test_a_check_writes_no_workbook(two_transects, tmp_path):
 def test_a_missing_export_is_raised_before_anything_is_loaded(tmp_path):
     with pytest.raises(FileNotFoundError):
         report.build(tmp_path / "nope.csv", tmp_path / "out")
+
+
+# --------------------------------------------------------------------------
+#  Is the whole pipeline in the file?
+# --------------------------------------------------------------------------
+#
+# The failure these guard against is not a crash. An export built from the
+# Yes/No subject set alone produces a workbook full of confident zeros --
+# "Verified -- Multi-choice: 0", "Active subjects: 0" -- which read as
+# findings about the project rather than as gaps in the file.
+
+
+def _frame(rows):
+    import pandas as pd
+    return pd.DataFrame(rows)
+
+
+def _analyser():
+    return report._load_analyser()
+
+
+def test_a_yes_no_only_export_says_the_multi_choice_set_is_missing():
+    a = _analyser()
+    flat = _frame([
+        {"subject_ids": "1", "workflow_id": 32022,
+         "consensus_status": "pending_multi_review"},
+        {"subject_ids": "2", "workflow_id": 32022,
+         "consensus_status": "pending_multi_review"},
+        {"subject_ids": "3", "workflow_id": 32022,
+         "consensus_status": "confirm_pred"},
+    ])
+
+    warnings = a.export_coverage_warnings(flat)
+
+    assert len(warnings) == 1
+    assert "Multiple Choice" in warnings[0]
+    assert "2" in warnings[0]          # the count, so the scale is visible
+
+
+def test_a_complete_export_says_nothing():
+    """The warning has to stay rare, or it stops being read."""
+    a = _analyser()
+    flat = _frame([
+        {"subject_ids": "1", "workflow_id": 32022,
+         "consensus_status": "pending_multi_review"},
+        {"subject_ids": "1", "workflow_id": 32023,
+         "consensus_status": "pending_multi_review"},
+    ])
+
+    assert a.export_coverage_warnings(flat) == []
+
+
+def test_nothing_denied_means_nothing_to_warn_about():
+    """A transect whose subjects have all passed Yes/No has no business in
+    the Multi-choice set yet, so its absence is not a gap."""
+    a = _analyser()
+    flat = _frame([
+        {"subject_ids": "1", "workflow_id": 32022,
+         "consensus_status": "confirm_pred"},
+        {"subject_ids": "2", "workflow_id": 32022,
+         "consensus_status": "needs_more_votes"},
+    ])
+
+    assert a.export_coverage_warnings(flat) == []
+
+
+def test_the_warning_is_above_the_numbers_it_undermines():
+    a = _analyser()
+    flat = _frame([
+        {"subject_ids": "1", "workflow_id": 32022, "workflow_name": "Yes/No",
+         "consensus_status": "pending_multi_review",
+         "consensus_outcome": "Zooniverse — Needs More Votes",
+         "zooniverse_active": False, "zooniverse_retired_everywhere": True,
+         "is_anonymous": False, "user_name": "someone",
+         "created_at": None},
+    ])
+
+    overview = a.build_overview(flat, {})
+    first = str(overview.iloc[0]["Metric"])
+
+    assert "Check the export" in first
+    assert "Multiple Choice" in str(overview.iloc[0]["Value"])

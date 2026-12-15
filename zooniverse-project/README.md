@@ -465,6 +465,84 @@ Left empty, every transect in the export is summarised. The filter matches the
 not `EBM_T6` — and subjects uploaded before that field existed carry none, so a
 filtered report cannot see them. An unfiltered run says how many those are.
 
+### What "retired" means in the workbook
+
+Retirement on Zooniverse belongs to a **workflow**, not to a subject and not to
+a subject set. `Workflow.retire_subjects(...)` is a workflow method: a subject
+retired in Yes/No is untouched in Multi-choice. There is no such thing as being
+"retired from a subject set", and the export never shows set membership at all
+— only workflows.
+
+So the workbook's rows say what they can actually support:
+
+| Row | Means |
+|---|---|
+| Retired in every workflow it has been classified in | Every workflow with rows in this file has retired it |
+| Still active in a workflow it has been classified in | At least one such workflow has not |
+
+Both are read off `subject_data.retired`, which Zooniverse stamps as it stands
+when the export is built — the same value on every row for that subject and
+workflow, checked across two real exports and 9,717 subject-workflow pairs
+without one disagreeing with itself. For any workflow a subject has been
+classified in, the file is accurate as of the download.
+
+**The gap is workflows with no classifications.** A subject sitting in a queue
+nobody has opened has no classifications, so it leaves no rows whatsoever, and
+from the file alone that is indistinguishable from a workflow the subject was
+never in. The report therefore reads it as finished with that stage. A subject
+that stalled in Yes/No, was escalated to Expert review and has not been looked
+at yet reads as **Needs Toolbox Review** — work to do by hand, when an expert
+is queued to do it.
+
+### Still queued on Zooniverse
+
+That gap cannot be closed with arithmetic, because the file does not contain
+the fact. The only authority on what is in a subject set is the subject set, so
+the report can ask it. Tick **Ask which of the Toolbox pile is still in a
+subject set** and name the sets — the review sets, normally, not the
+transect's own, since the transect set is where subjects start and nothing
+there is waiting on anybody.
+
+It answers one narrow question: *of the subjects this report would send to
+Toolbox, how many are sitting in a set you named?* Not "which stage is this set
+part of" — that would need a map from sets to workflows which nothing
+maintains, and which would be wrong the first time a set was linked to a second
+workflow. Set membership and the report's own verdict are both known, and their
+overlap is the number that changes what anybody does next:
+
+> ⚠ **Queued, not yet reviewed** — 3,214 of the 8,736 subject(s) this report
+> sends to Toolbox are in 'Yes/No - Expert review - Part 2' (137142), which
+> holds 11,000 subject(s). They are queued for review on Zooniverse, so doing
+> them by hand repeats that work. 4,100 of its member(s) have no
+> classifications in this export at all.
+
+That last sentence is said whether or not any of the set is in the Toolbox pile,
+because a set full of subjects nobody has opened is a backlog worth knowing
+about on its own — and, sometimes, a sign the export is missing that set.
+
+This is the only part of the report that goes to the network, so it is **off
+unless asked for**, and the page says so. It reads subject sets and writes
+nothing, so it runs on a check as well as a real run — a check is where you are
+deciding whether the Toolbox number is worth acting on, which is the question it
+answers. Large sets take a few minutes to list; the progress bar counts them and
+**Stop** leaves the sets already checked.
+
+### Is the whole pipeline in the file?
+
+Subjects move between sets, so a report built from the transect sets alone
+holds no Multi-choice votes — and "Verified — Multi-choice: 0" reads the same
+whether the votes are absent or the subjects genuinely failed. The workbook now
+says which it is, in a row above the numbers rather than a footnote beneath
+them:
+
+> ⚠ **Check the export** — No Multiple Choice classifications are in this file,
+> yet 6,804 subject(s) were denied in Yes/No and go to that stage next.
+
+It is checked against the one thing that implies the stage should hold data —
+subjects denied in Yes/No, which is the only way into the Multi-choice set — so
+it stays quiet on a complete export, and quiet on a fresh transect where
+nothing has been denied yet.
+
 ## Check a volunteer
 
 The report says how the *project* is doing. This says whether one *person* can be

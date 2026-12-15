@@ -72,6 +72,8 @@ class ReportResult:
     cancelled: bool = False
     lines: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: The queue cross-check, when it was asked for.
+    queues: object | None = None
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -202,6 +204,7 @@ def transects_in(export_csv: str | Path,
 def build(export_csv: str | Path, output_dir: str | Path,
           workflow_id: str = "", source_image: str = "",
           transect_id: str = "",
+          check_queues: bool = False, queue_set_ids: str = "",
           dry_run: bool = True,
           progress: Callable[[float, str], None] | None = None,
           cancel: threading.Event | None = None) -> ReportResult:
@@ -268,6 +271,40 @@ def build(export_csv: str | Path, output_dir: str | Path,
                 f"{blank:,} row(s) carry no transect_id — subjects uploaded "
                 "before that field was stamped. A transect filter cannot see "
                 "them, so they will be left out of a filtered report.")
+    # A missing subject set is not visible in any single number -- it shows
+    # up as zeros that look like findings -- so it is said here as well as in
+    # the workbook, where somebody running the stage will see it.
+    coverage = getattr(analyser, "export_coverage_warnings", None)
+    if coverage is not None:
+        try:
+            result.warnings.extend(coverage(flat))
+        except Exception as exc:          # noqa: BLE001 - never worth failing on
+            log.warning(f"Could not check export coverage: {exc}")
+
+    # Done on a check as well as a run. It reads subject sets and writes
+    # nothing, and a check is where somebody is deciding whether the Toolbox
+    # number is worth acting on -- which is the question it answers.
+    if check_queues and str(queue_set_ids).strip():
+        if progress:
+            progress(0.42, "Asking Zooniverse what is still queued…")
+        try:
+            from . import queues as queues_mod
+            from . import zooniverse
+            found = queues_mod.check(
+                queue_set_ids, flat, connect=zooniverse.connect,
+                progress=progress, cancel=cancel)
+            result.queues = found
+            for entry in found.sets:
+                # A set holding none of the Toolbox pile is reassurance, and
+                # reassurance belongs in the log, not among the warnings.
+                if entry.waiting or entry.error:
+                    result.warnings.append(entry.sentence())
+                else:
+                    result.lines.append(entry.sentence())
+        except Exception as exc:          # noqa: BLE001 - reported, not raised
+            result.warnings.append(
+                f"Could not check the Zooniverse queues: {exc}")
+
     if cancel is not None and cancel.is_set():
         result.cancelled = True
         return result
@@ -292,6 +329,12 @@ def build(export_csv: str | Path, output_dir: str | Path,
         except Exception as exc:
             result.warnings.append(f"'{name}' could not be built: {exc}")
             continue
+        if name == "Overview" and result.queues is not None:
+            import pandas as pd
+            frame = pd.concat(
+                [pd.DataFrame(result.queues.rows(),
+                              columns=["Metric", "Value"]), frame],
+                ignore_index=True)
         sheets[name] = frame
         result.sheet_rows[name] = len(frame)
         if progress:

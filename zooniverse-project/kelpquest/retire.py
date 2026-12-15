@@ -216,12 +216,13 @@ def from_export(export_csv: str | Path, rules: list[str],
     # that is already retired everywhere has nothing to do -- which is most of
     # the dead ends, since stalling *is* being retired without a verdict.
     #
-    # Retirement is read per classification, not per subject: the export
-    # snapshots the subject into every classification row, so rows written
-    # before it was retired still say it was not. A pair counts as retired if
-    # *any* of its rows says so. Testing row by row instead would keep the
-    # early rows of a retired pair and offer it again -- padding the count
-    # with work Zooniverse has already done.
+    # Judged per (subject, workflow) pair rather than per row. Zooniverse
+    # stamps the retirement state as it stands when the export is built onto
+    # every row of a pair alike -- checked across two real exports, 9,717
+    # pairs, none of them disagreeing with itself -- so row-by-row would give
+    # the same answer today. Grouped anyway, because the whole safety of this
+    # tool rests on not offering a pair Zooniverse has already retired, and
+    # that should not quietly depend on a field being uniform.
     retired = flat["is_retired"].fillna(False).astype(bool)
     ever_retired = retired.groupby(
         [flat["subject_ids"].astype(str),

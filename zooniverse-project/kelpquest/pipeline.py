@@ -804,6 +804,8 @@ def run_report(ctx: Context, progress: Progress | None = None,
             workflow_id=cfg.report.workflow_id,
             source_image=cfg.report.source_image,
             transect_id=cfg.report.transect_id,
+            check_queues=cfg.report.check_queues,
+            queue_set_ids=cfg.report.queue_set_ids,
             dry_run=ctx.preview, progress=progress, cancel=cancel)
 
         res.counts = {"rows": outcome.rows}

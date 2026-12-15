@@ -674,3 +674,60 @@ def test_without_a_keyring_the_save_button_is_off(app, monkeypatch):
     app.update()
     assert card.sign_in_btn.cget("state") == "disabled"
     assert "pip install keyring" in card.note.cget("text")
+
+
+def _folds(widget):
+    """Every Disclosure under a widget. ``why()`` hangs one inside a card, so
+    the panel's own children are not far enough down."""
+    from kelpquest.gui.widgets import Disclosure
+
+    found = []
+    for child in widget.winfo_children():
+        if isinstance(child, Disclosure):
+            found.append(child)
+        found.extend(_folds(child))
+    return found
+
+
+def test_the_report_does_not_sign_in_unless_asked(app):
+    """Every other thing on that page reads a file off disk. The queue check
+    is the one that leaves the machine, so it starts off."""
+    panel = app.panels["report"]
+    assert panel.queues_var.get() is False
+    panel.collect()
+    assert app.cfg.report.check_queues is False
+
+
+def test_asking_about_queues_without_naming_a_set_is_refused(app, tmp_path):
+    """A tick with an empty box would sign in and ask about nothing.
+
+    The page's earlier checks have to be satisfied first, or this passes for
+    the wrong reason -- it was the missing export it complained about.
+    """
+    panel = app.panels["report"]
+    csv = tmp_path / "export.csv"
+    csv.write_text("classification_id\n1\n", encoding="utf-8")
+    was = (panel.export_csv.get(), panel.output.get())
+    panel.export_csv.set(str(csv))
+    panel.output.set(str(tmp_path))
+    assert panel.validate() is None, "the page was not otherwise valid"
+
+    panel.queues_var.set(True)
+    panel.queue_sets.set("")
+    assert "Name the subject set" in (panel.validate() or "")
+    panel.queue_sets.set("137142")
+    assert panel.validate() is None
+
+    panel.queues_var.set(False)
+    panel.queue_sets.set("")
+    panel.export_csv.set(was[0])
+    panel.output.set(was[1])
+
+
+def test_the_queue_card_says_why_the_export_cannot_answer_it(app):
+    """The counter-intuitive part -- that a queue nobody has opened and a
+    workflow the subject was never in look identical in an export -- has to
+    be on the page, not just in the commit message."""
+    text = " ".join(f.text.cget("text") for f in _folds(app.panels["report"]))
+    assert "leaves no rows" in text
+    assert "Only the subject set knows what is in it" in text

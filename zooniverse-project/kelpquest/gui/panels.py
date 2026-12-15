@@ -1922,9 +1922,47 @@ class ReportPanel(StagePanel):
                             validate=lambda s: (True, "that still only"))
         self.stack(c4, self.workflow, self.source)
 
+        c5 = self.card(
+            "Still queued on Zooniverse",
+            "Optional, and the only part of this page that signs in.")
+        self.queues_var = ctk.BooleanVar(value=False)
+        self.queues_box = checkbox(
+            c5.body, "Ask which of the Toolbox pile is still in a subject set",
+            variable=self.queues_var, command=self._queues_toggled)
+        self.queues_box.grid(row=0, column=0, sticky="w")
+        self.queue_sets = Field(c5.body, "Subject set IDs", width=300,
+                                hint_text="e.g. 137142, 137143",
+                                caption_width=150,
+                                validate=_check_digits("set(s)"))
+        self.queue_sets.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.why(c5,
+                 "An export only holds classifications. A subject sitting in "
+                 "a set nobody has opened yet has none, so it leaves no rows "
+                 "at all — and from the file alone that looks exactly like a "
+                 "subject which was never in that workflow. The report then "
+                 "reads it as finished with the stage, and if it never "
+                 "reached a threshold it is counted as yours to do in "
+                 "Toolbox.\n\n"
+                 "Only the subject set knows what is in it, so this asks. "
+                 "Name the review sets rather than the transect's own: the "
+                 "transect set is where subjects start, and nothing there is "
+                 "waiting on anybody.\n\n"
+                 "It reads and changes nothing, so it runs on a check too — "
+                 "a check is where you are deciding whether the Toolbox "
+                 "number is worth acting on. Large sets take a few minutes "
+                 "to list.",
+                 "Why the export cannot answer this")
+
         c3 = self.card("Analysis tool")
         self.tool = label(c3.body, "", muted=True)
         self.tool.grid(row=0, column=0, sticky="ew")
+
+    def _queues_toggled(self) -> None:
+        """The IDs field is useless without the tick, and vice versa."""
+        if self.queues_var.get() and not self.queue_sets.get():
+            self.queue_sets.note("name at least one set", ok=False)
+        else:
+            self.queue_sets.note("")
 
     @staticmethod
     def _check_transects(text: str) -> tuple[bool, str]:
@@ -1991,6 +2029,8 @@ class ReportPanel(StagePanel):
         # Defaults to the transect the first step was pointed at, almost
         # always the one being reported on. Typed once, not twice.
         self.transect.set(r.transect_id or self.cfg.transect_id)
+        self.queues_var.set(bool(r.check_queues))
+        self.queue_sets.set(r.queue_set_ids)
         tool = report.analyser_path()
         self.tool.configure(
             text=(f"Delegates to {tool.name} in scripts/."
@@ -2006,6 +2046,8 @@ class ReportPanel(StagePanel):
         r.workflow_id = self.workflow.get()
         r.source_image = self.source.get()
         r.transect_id = self.transect.get()
+        r.check_queues = bool(self.queues_var.get())
+        r.queue_set_ids = self.queue_sets.get()
 
     def validate(self) -> str | None:
         if not report.available():
@@ -2017,6 +2059,10 @@ class ReportPanel(StagePanel):
             return f"There is no file at {self.export_csv.get()}."
         if not self.output.get():
             return "Choose where the workbook should go."
+        if self.queues_var.get() and not self.queue_sets.get().strip():
+            return ("Name the subject set(s) to ask about, or untick "
+                    "'Ask which of the Toolbox pile is still in a subject "
+                    "set'.")
         return None
 
 

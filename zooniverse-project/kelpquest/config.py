@@ -161,6 +161,14 @@ class ReportSettings:
     #: export of them carries every transect's subjects. Left empty, a
     #: report meant for one transect quietly summarises all of them.
     transect_id: str = ""
+    #: Ask Zooniverse which of the Toolbox pile is still sitting in a
+    #: subject set. Off by default, and the only part of the report that
+    #: goes to the network: an export cannot see a queue nobody has
+    #: opened, so without this the report counts those as yours to do.
+    check_queues: bool = False
+    #: The sets to ask about -- the review sets, normally, not the
+    #: transect's own.
+    queue_set_ids: str = ""
 
 
 @dataclass

@@ -810,6 +810,53 @@ def load_and_flatten(csv_path: str,
 # ============================================================
 # SUMMARY BUILDERS
 # ============================================================
+def export_coverage_warnings(flat: pd.DataFrame) -> list[str]:
+    """Say when a stage of the pipeline is missing from the file entirely.
+
+    Every headline number in the Overview -- what is verified, what is still
+    active, what needs Toolbox -- is worked out across the workflows that are
+    in the export. Classifications live with whichever subject set the subject
+    was in at the time, so an export built from the Yes/No set alone holds no
+    Multi-choice votes at all, and the report will then say, accurately and
+    uselessly, that nothing was verified there.
+
+    It cannot be spotted from the numbers themselves: "0 verified in
+    Multi-choice" reads the same whether the votes are missing from the file
+    or the subjects genuinely failed. So it is checked against the one thing
+    that says the stage ought to hold data -- subjects denied in Yes/No, which
+    is how a subject reaches the Multi-choice set in the first place.
+    """
+    out: list[str] = []
+    if "workflow_id" not in flat.columns or flat.empty:
+        return out
+    present = set(pd.to_numeric(flat["workflow_id"], errors="coerce")
+                  .dropna().astype(int))
+
+    subjects = flat.drop_duplicates("subject_ids")
+    status = (subjects["consensus_status"]
+              if "consensus_status" in subjects.columns else None)
+
+    if not (present & (MULTI_WORKFLOW_IDS | MULTI_EXPERT_WORKFLOW_IDS)):
+        denied = 0 if status is None else int(
+            (status == "pending_multi_review").sum())
+        if denied:
+            out.append(
+                f"No Multiple Choice classifications are in this file, yet "
+                f"{denied:,} subject(s) were denied in Yes/No and go to that "
+                f"stage next. If the Multiple Choice subject set was left out "
+                f"of the download, 'Verified -- Multi-choice' will read 0 and "
+                f"those {denied:,} will read as still waiting, when some of "
+                f"them are already settled. Download again with every subject "
+                f"set the subjects have passed through.")
+
+    if not (present & (YESNO_WORKFLOW_IDS | YESNO_EXPERT_WORKFLOW_IDS)):
+        out.append(
+            "No Yes/No classifications are in this file. Confirmation starts "
+            "in that stage, so every subject will read as unconfirmed "
+            "whatever the Multi-choice votes say.")
+    return out
+
+
 def build_overview(flat: pd.DataFrame, filters: dict) -> pd.DataFrame:
     wf_list = (flat[["workflow_id", "workflow_name"]]
                .drop_duplicates()
@@ -826,8 +873,8 @@ def build_overview(flat: pd.DataFrame, filters: dict) -> pd.DataFrame:
         ("Unique classifiers (named)",  flat.loc[~flat["is_anonymous"], "user_name"].nunique()),
         ("Non-logged-in classifications", flat["is_anonymous"].sum()),
         ("Non-logged-in %",             f"{flat['is_anonymous'].mean()*100:.1f}%"),
-        ("Retired subjects (all subject sets exhausted)", int(subjects["zooniverse_retired_everywhere"].sum())),
-        ("Active subjects (still on Zooniverse somewhere)", int(subjects["zooniverse_active"].sum())),
+        ("Retired in every workflow it has been classified in", int(subjects["zooniverse_retired_everywhere"].sum())),
+        ("Still active in a workflow it has been classified in", int(subjects["zooniverse_active"].sum())),
         ("Verified — Yes/No (Zooniverse consensus)",     int(subjects["consensus_status"].isin(["confirm_pred", "confirm_expert"]).sum())),
         ("Verified — Multi-choice (Zooniverse consensus)", int(subjects["consensus_status"].isin(["multi_consensus", "multi_expert"]).sum())),
         ("Zooniverse — Needs More Votes (still active, may resolve on its own)",
@@ -840,6 +887,14 @@ def build_overview(flat: pd.DataFrame, filters: dict) -> pd.DataFrame:
          int((subjects["consensus_status"] == "voted_review").sum())),
         ("—   of which stalled (retired, no consensus reached)",
          int((subjects["consensus_status"] == "stalled_no_consensus").sum())),
+        ("What \"retired\" means here",
+         "Retirement is per workflow, not per subject and not per subject "
+         "set: a subject retired in Yes/No is untouched in Multi-choice. "
+         "This file can only speak for workflows the subject has actually "
+         "been classified in -- a subject sitting in a queue nobody has "
+         "opened yet leaves no rows at all, and reads as finished with that "
+         "stage. So \"Needs Toolbox Review\" is an upper bound: some of it "
+         "may be waiting on an expert rather than on you."),
         ("Confirmation thresholds (match zooni_to_toolbox_annot.py)",
          f"Yes/No: n≥{YESNO_AGREE_MIN_N} & ≥{YESNO_AGREE_MIN_FRAC:.0%} yes | "
          f"Yes/No expert: n≥{EXPERT_MIN_N} & ≥{YESNO_AGREE_MIN_FRAC:.0%} yes | "
@@ -853,6 +908,10 @@ def build_overview(flat: pd.DataFrame, filters: dict) -> pd.DataFrame:
         ("— filter: transect_id",       str(filters.get("transect_id") or "all")),
         ("Report generated",            datetime.now().strftime("%Y-%m-%d %H:%M")),
     ]
+    # Above the numbers, not below them: a missing subject set changes what
+    # nearly every row beneath this means, so it is no use as a footnote.
+    rows = [("⚠  Check the export", w)
+            for w in export_coverage_warnings(flat)] + rows
     return pd.DataFrame(rows, columns=["Metric", "Value"])
 
 
@@ -929,7 +988,7 @@ def build_subject_summary(flat: pd.DataFrame) -> pd.DataFrame:
             "Top Answer (most votes)":          top_answer,
             "Outcome":                          r["consensus_outcome"],
             "Outcome Detail":                   r["consensus_detail"],
-            "Zooniverse Status":                "Retired (all subject sets)" if retired_everywhere else "Active",
+            "Zooniverse Status":                "Retired in every workflow seen" if retired_everywhere else "Active",
             "Retirement Reason":                r["retirement_reason"] if retired_any else "—",
             "Classifications at Retirement":    r["classifications_count_at_retire"] if retired_any else "—",
             "Retired At":                       str(r["retired_at"])[:19] if retired_any and r["retired_at"] else "—",
@@ -1002,7 +1061,7 @@ def build_source_image_summary(flat: pd.DataFrame) -> pd.DataFrame:
         rows.append({
             "Source Image":                 src,
             "Total Subjects (patches)":     len(subjects),
-            "Retired (all subject sets)":   int(subjects["zooniverse_retired_everywhere"].sum()),
+            "Retired in every workflow seen": int(subjects["zooniverse_retired_everywhere"].sum()),
             "Active on Zooniverse":         int(subjects["zooniverse_active"].sum()),
             "Verified — Yes/No":            int(status.isin(["confirm_pred", "confirm_expert"]).sum()),
             "Verified — Multi-choice":      int(status.isin(["multi_consensus", "multi_expert"]).sum()),
@@ -1065,7 +1124,7 @@ def build_transect_completion(flat: pd.DataFrame) -> pd.DataFrame:
     Yes/No votes — Zooniverse's job, not Toolbox's — unless Multi-choice has
     also stalled without a verdict.
 
-    "Retired (all subject sets)" is reported alongside for reference, since
+    "Retired in every workflow seen" is reported alongside for reference, since
     the platform can retire a subject (e.g. on classification_count) before
     or after our agreement threshold is reached — the two do not always
     agree, which is exactly what the Stalled bucket above is for.
@@ -1122,7 +1181,7 @@ def build_transect_completion(flat: pd.DataFrame) -> pd.DataFrame:
             "Sent to Expert Yes/No":           int(g["sent_to_yn_expert"].sum()),
             "Sent to Expert Multi-choice":     int(g["sent_to_multi_expert"].sum()),
             # ── Zooniverse platform retirement (reference only) ──
-            "Retired (all subject sets)":      int(g["zooniverse_retired_everywhere"].sum()),
+            "Retired in every workflow seen":  int(g["zooniverse_retired_everywhere"].sum()),
         })
 
     df = pd.DataFrame(rows)
