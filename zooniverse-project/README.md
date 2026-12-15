@@ -22,13 +22,16 @@ zooniverse-project/
 │   ├── zooniverse.py                   ← create subjects
 │   ├── export.py                       ← download the classifications
 │   ├── report.py                       ← the Excel summary
-│   ├── pipeline.py                     ← the seven stages, and their contract
+│   ├── rejoin.py                       ← the label rules, back onto Toolbox
+│   ├── volunteers.py                   ← check one volunteer against the rest
+│   ├── pipeline.py                     ← the seven stages, the tools, and their contract
 │   └── gui/                            ← window, stage rail and panels
 ├── scripts/                            ← the original command-line tools
 │   ├── toolbox_to_subjects.py          ← extract patches from Toolbox annotations
 │   ├── import_subjects.py              ← upload patches to Zooniverse
 │   ├── export_subjectset.py            ← export classifications for one subject set
 │   ├── analyze_classifications.py      ← generate Excel summary report
+│   ├── review_volunteer.py             ← check one volunteer's answers
 │   └── config.example.env              ← credentials template
 ├── tests/
 └── exports/                            ← downloaded classification CSVs (git-ignored)
@@ -44,40 +47,118 @@ It does not need CoralNet-Toolbox upstream: it scatters its own annotation
 points, so the Toolbox sheet becomes something the run *produces*, ready to
 import and verify.
 
-Eight stages down the left, the selected stage's settings in the middle, one
-shared log and progress bar along the bottom. Finishing a stage fills in the
-next stage's inputs and moves the selection there, so paths are never retyped.
+**Start here**, then six stages down the left and the extra tools below
+them; the selected page's settings in the middle; one shared log and progress
+bar along the bottom. Finishing a stage fills in the next stage's inputs and
+moves the selection there, so paths are never retyped.
 
 ```
+                   · Start here          what the app does, and the words it uses
+
 UTC transect CSV ──┐
                    ▼
-transect folder ─► 1 · Transect folder    scan; identity read from the telemetry
+transect folder ─► 1 · Choose the transect    scan; identity from the telemetry
                    │
                    ▼
-                   2 · Cut patches        50 points a still, 224 px patch, 784 px crop
-                   │                      (classifies in the same pass by default)
+                   2 · Cut and classify   50 points a still, 224 px patch, 784 px crop
+                   │                      our YOLO model labels each one as it is cut
                    ▼
-                   3 · Classify patches   our YOLO model, top 5 suggestions
+                   3 · Write the sheets   Toolbox sheet · metadata.csv · telemetry join
                    │
                    ▼
-                   4 · Write metadata     Toolbox sheet · metadata.csv · telemetry join
-                   │
-                   ▼
-                   5 · Upload to Zooniverse   one subject per patch, resumable
+                   4 · Upload to Zooniverse   one subject per patch, resumable
                    │
                    ▼       (volunteers classify; subjects move between sets)
-                   6 · Export classifications  every set they passed through
+                   5 · Download the answers    every set they passed through
                    │
                    ▼
-                   7 · Rejoin to Toolbox  the label rules + where every point stands
-                   │
-                   ▼
-                   8 · Build the report   multi-sheet Excel summary
+                   6 · Decide the final labels  the vote rules + where each point stands
+
+                   EXTRA TOOLS
+                   · Re-score the patches re-run the model without re-cutting
+                   · Build the report     multi-sheet Excel summary
+                   · Check a volunteer    one person's answers vs. everyone else's
+                   · Retire in Zooniverse take settled patches out of the queue
 ```
+
+### Cutting and classifying are one step
+
+They were two, and the split cost something every time: a patch and its label
+both need the same photo decoded, and a photo is 4,600 px square — decoding one
+costs thousands of times what the crops taken from it cost. So step 2 always
+had a **Classify in the same pass** tick, on by default, and the real behaviour
+was already fused.
+
+The seam leaked, too. Ticking that box silently completed step 3, so the rail
+showed a stage nothing had visibly done, and the window carried two
+differently-named pages doing one job — a *Classification* card on step 2 and
+a *Run the model* page after it.
+
+They are now one step. The model's settings live on it, and **Label the patches
+as they are cut** can be unticked if there is no model yet — the patches then
+go out unlabelled and say so.
+
+The one job the old step 3 did that cutting cannot is running the model again
+over patches that are **already cut**, with different weights, without
+re-cutting or renumbering them. That is something you reach for, not something
+a transect passes through, so it is now the **Re-score the patches** tool. The
+code behind it is unchanged.
+
+That tool also carries the **Redraw each patch image with its new label** tick,
+which is where it belongs: on the cutting step the images are always written,
+because that step is what creates them. Leave it ticked unless the patches are
+staying on this machine — unticked, the spreadsheets carry the new label while
+the patch images still show the old one, and the image is what a volunteer is
+actually asked to agree with.
+
+The stages used to be named after what their code does — *Transect folder*,
+*Classify patches*, *Write metadata*, *Rejoin to Toolbox*. Those were precise and told a
+newcomer nothing: the one page where a transect actually finishes was the one
+whose name said least about it. They now say what the step is **for**, and the
+project's own words for the artefacts — patches, subjects, subject sets,
+Toolbox — are defined on **Start here** instead of assumed.
 
 Every stage runs on its own, so a step can be redone without redoing the
 transect — re-classify with different weights, or rewrite a sheet after
 correcting the site name.
+
+Under the seven stages sit the **extra tools**: pages that read an export but
+are not steps on the way to one. They are unnumbered and carry no tick, because
+nothing hands work to them and they hand work to nothing.
+
+The report is one of them. Rejoin is where a transect finishes — that is the
+stage that writes the Toolbox import and decides where every point stands. A
+report summarises an export over any transect or all of them, whenever somebody
+wants to know how the project is going, and it changes nothing; counting it as
+a stage made a transect look unfinished until a workbook had been built for it.
+
+Two of the three only read. **Retire in Zooniverse** is the exception, and the
+only page besides Upload that changes anything off this machine — see below.
+
+### Start here
+
+The first page the app opens on, and the only one that runs nothing. It says
+what KelpQuest is for, draws the arc from a photograph to a label, defines the
+nine words every other page assumes, and states the two habits that hold
+everywhere: nothing happens until you press the button, and every page will
+check before it changes anything.
+
+It exists because the app could not previously be understood from the inside.
+Someone opening it met a folder picker and a vocabulary — patches, subjects,
+subject sets, retirement — that was defined nowhere in the window.
+
+### Every page says what it does in one line
+
+The pages explain themselves, and that is most of why the app can be trusted:
+each number shows its consequence, and each step says what it cannot undo. But
+the explanations had grown to three or four sentences standing between the
+reader and the first control, which is read by nobody — so the detail was
+costing the very clarity it was written for.
+
+Each page now leads with a single line saying what it does. The reasoning sits
+behind a **▸ Why this step matters** heading, shut by default: one click away
+for whoever wants it, out of the way of whoever already knows. Every page is
+meant to make sense without ever opening one.
 
 ### The check toggle
 
@@ -89,7 +170,9 @@ creates subjects volunteers immediately start work on, so the first click on a
 new set of paths is always the safe one. Untick it and the app names what it is
 about to do before doing it.
 
-Stage 1 only ever reads, so it has no check box.
+Choosing the transect only ever reads, so it has no check box. The wording is
+the same on every page — *Check only — change nothing* — rather than six
+variations on the idea, so the tick means one thing wherever you meet it.
 
 ### Telemetry does the identity work
 
@@ -159,7 +242,7 @@ classifications stay with whichever set it was in at the time, so **exporting
 only the set a transect was uploaded into makes every subject that has moved on
 look like one nobody has classified.**
 
-Stage 6 therefore takes a list of subject set IDs. **List the project's sets**
+Step 5, *Download the answers*, therefore takes a list of subject set IDs. **List the project's sets**
 fetches them with names and subject counts, because which sets hold a
 transect's subjects is not knowable from the upload log. It writes one CSV per
 set plus a combined one, deduplicated on `classification_id` — a subject that
@@ -176,9 +259,9 @@ genuinely new.
 
 Tick **Reuse exports already in the folder** and a set whose export is already
 there is taken from disk; the rest are generated. The combine still runs across
-the mixture, so stage 7 gets the same complete combined CSV either way.
+the mixture, so step 6 gets the same complete combined CSV either way.
 
-A set is matched to a file by `export_log.csv`, which stage 6 writes as it
+A set is matched to a file by `export_log.csv`, which step 5 writes as it
 downloads, and failing that by the sanitised subject-set name in the filename —
 so exports downloaded before the log existed are reused too rather than being
 fetched again once.
@@ -191,12 +274,12 @@ with the age of the oldest. For a set that has collected votes since, name it
 under **…but re-download** and it is fetched even so.
 
 Give each transect's combined CSV its own name. It is the file that transect's
-stage 7 reads, and the panel flags it when the stored name no longer matches
-the transect stage 1 is pointed at.
+step 6 reads, and the panel flags it when the stored name no longer matches
+the transect step 1 (Choose the transect) is pointed at.
 
 ### Where every point stands
 
-Stage 7 applies the label rules and then answers the question the rules do not:
+Step 6, *Decide the final labels*, applies the vote rules and then answers the question the rules do not:
 how much is actually done. Every annotation point lands in exactly one of four
 buckets, and the split that matters is the middle two.
 
@@ -229,13 +312,13 @@ Why the unresolved ones are unresolved:
   retired without consensus                   26
 ```
 
-Adding the multiple-choice and expert sets to stage 6 moves a large share of
+Adding the multiple-choice and expert sets to step 5 moves a large share of
 those 2,244 into Verified or Needs Toolbox — they are not waiting, they are
 waiting *somewhere that export could not see*.
 
 ### The rules
 
-Stage 7 does not decide labels itself. It calls `link_annotations` in
+Step 6 does not decide labels itself. It calls `link_annotations` in
 `scripts/zooni_to_toolbox_annot.py`, which holds the determination rules that
 mirror the Caesar configuration, so there is one copy of them rather than two
 to keep in step. The panel shows them as configured:
@@ -270,7 +353,7 @@ on a button — `Wood`, `Sugar`, `5-rib` — while the labelset calls those
 other, and a choice it does not cover comes back as
 `zoon_status = multi_consensus_unmapped` and `Label = Review`.
 
-Stage 7 lists those on the page, one row each with its point count and a
+Step 6 lists those on the page, one row each with its point count and a
 dropdown of the labelset's codes. Pick a label, press **Map these labels**, and
 run the stage again — those points resolve. It writes
 `scripts/label_expansions.json`, which is the same file
@@ -369,7 +452,7 @@ do not consult the credential store.
 
 ### One transect, several, or all of them
 
-Stage 8's **Transect IDs** box takes a comma-separated list, and the workbook's
+The report's **Transect IDs** box takes a comma-separated list, and the workbook's
 per-transect sheet then carries a row each — which is how two transects get
 compared. **List the transects in this export** says what is actually in the
 file, with classification and subject counts, because an export of the shared
@@ -381,6 +464,138 @@ Left empty, every transect in the export is summarised. The filter matches the
 `transect_id` stamped on each subject, so it has to be exact — `EBM_W25_T6`,
 not `EBM_T6` — and subjects uploaded before that field existed carry none, so a
 filtered report cannot see them. An unfiltered run says how many those are.
+
+## Check a volunteer
+
+The report says how the *project* is doing. This says whether one *person* can be
+relied on: every answer they gave, each one next to what the other volunteers —
+or an expert — said about the same patch.
+
+Pick the export, press **List the volunteers in this export** to see the names
+and how much each has done, copy one into the box, and run it. From a terminal,
+the same review without the app:
+
+```bash
+python scripts/review_volunteer.py --export exports/....csv --list
+python scripts/review_volunteer.py --export exports/....csv --user reidtosa
+```
+
+### Their own vote is taken out first
+
+On a patch retired at five votes a volunteer is a fifth of the consensus they
+would otherwise be measured against, so somebody who simply agrees with
+everybody would score as right by definition. Every row carries how many of the
+*others* voted and how much they agreed, so a solid reference can be told from
+a thin one.
+
+Where a patch went through expert review, the expert's answer is the reference
+and the crowd is ignored — including when the crowd disagrees with it, which is
+the thing being measured rather than the measure.
+
+### Read the rate against the other volunteers, not against 100%
+
+An agreement rate on its own says very little: 73% is good on patches everybody
+finds hard and poor on obvious ones. So every volunteer who worked on the same
+subjects is scored the same way, and the **How they compare** sheet ranks them.
+The summary says where this one sits and what the typical rate is. On the
+multiple-choice workflow the median volunteer agrees with the reference on
+roughly a quarter of patches, which is worth knowing before reading anybody's
+50% as a problem.
+
+### Group level is the fairer read of multiple choice
+
+Volunteers are asked for a species — `Red algae - Filamentous` — and hardly
+anyone agrees at that level, so a species-level rate mostly measures how hard
+the question is. The summary gives the species rate and the **group-level
+agreement** side by side over the same answers: did they at least get kelp vs.
+red algae vs. substrate right? That is the number to judge somebody on, and the
+disagreements split into *near misses* (right group, wrong species) and *wrong
+group* (worth retraining on).
+
+Compare the two multiple-choice lines with each other, not with the headline
+rate — the headline usually includes Yes/No, which is a two-way question and
+scores higher for reasons that have nothing to do with the volunteer.
+
+The answer carries its group for a reason: `Filamentous` and `Leafy` are both
+options under red algae *and* under brown algae, so bare species labels from
+two different groups compare as equal.
+
+### What comes out
+
+Six sheets, and the full per-classification table as a CSV beside the workbook
+(a busy volunteer runs past what Excel is comfortable with, so the workbook
+shows the first 20,000 rows and the CSV has all of them):
+
+| Sheet | What it answers |
+| --- | --- |
+| Summary | The headline, in sentences: how much they did, how often they agreed, where they rank, how fast they answer |
+| Every classification | One row per answer, with the reference answer, its source, how many voted and the verdict |
+| Disagreements | Just the rows worth a second look, expert ones first |
+| Answer pattern | What they reach for, against what the reference says on the same patches |
+| Where they differ | Which answers they mix up — "said substrate when it was red algae, 14 times" |
+| How they compare | Every volunteer on the same subjects, ranked |
+
+Signed-out volunteers (`not-logged-in-<hash>`) are counted in the list but
+cannot usefully be reviewed: the hash is a browser session, not a person.
+
+## Retire in Zooniverse
+
+Zooniverse retires a subject on its own rules, usually a classification count.
+Those rules do not know what this project knows: that a patch reached the
+confirmation threshold three hundred votes ago, or that the crowd voted "not
+sure" and the decision has already moved to Toolbox. Until something says
+otherwise those patches stay in the queue, and volunteers spend their evening
+on answers that are not in doubt.
+
+One rule holds across all four modes, and it is what makes this safer than it
+sounds: **a (subject, workflow) pair is only ever retired if Zooniverse has not
+retired it already.** The modes differ only in which subjects they put forward.
+
+| Mode | What it puts forward | Needs |
+| --- | --- | --- |
+| Settled, but still being shown | Reached the confirmation threshold — crowd or expert — and Zooniverse still has it out | an export |
+| Dead ends | Voted "not sure", or retired from a stage without reaching a threshold; the decision is Toolbox's now | an export |
+| Everything in a subject set | A transect finished in Toolbox and needing no more Zooniverse work | set ID + workflow ID |
+| A list of subject IDs | A one-off cleanup the export cannot work out | workflow ID |
+
+The two export modes use the same vote thresholds as the report and the Toolbox
+rejoin, so "settled" here means what **Verified** means there — one definition
+of consensus, not three. They can be narrowed to one transect; unlike a
+workflow filter that is safe to apply before consensus, because `transect_id`
+comes off the subject, so every vote on a kept subject is kept with it.
+
+### Retirement belongs to a workflow
+
+Not to a subject. A subject passes through several workflows in its life, and
+`Workflow.retire_subjects` is a workflow method — retiring in the wrong one
+does nothing at all, silently. The two export modes read the workflow out of
+the data, which is the one the subject is still live in. The two manual modes
+cannot know it, so they ask, and refuse to run without it.
+
+### Before anything is sent
+
+The check lists exactly what would go and retires nothing. Using the two export
+rules alone it does not even sign in; naming a subject set does, because only
+Zooniverse knows what is in one. The real run then asks once, with the count in
+the question and the rules broken out, because a number in front of somebody is
+the difference between a decision and a reflex.
+
+Then it posts in batches, writing every subject to `retire_log.csv` in the log
+folder as it goes. A pair already in that log is skipped, so running it twice
+costs nothing and a run that stopped half way can simply be run again — a
+failed batch is retried, a successful one is not.
+
+None of this is permanent. `unretire_subjects` on the same workflow puts a
+subject back, and classifications already made are untouched either way.
+
+### On a very large export
+
+The two export modes flatten the whole CSV, the same way the report does: a
+257 MB export measured 5 seconds and 515 MB of memory, so the 1.7 GB project
+export wants a few GB. Narrowing to a transect does not help with that — the
+filter is applied after the flatten, deliberately, because consensus has to be
+counted over every vote before anything is filtered out. For the whole project
+at once, prefer the subject-set mode, or work from a per-transect export.
 
 ### If uploading and exporting refuse to start
 
@@ -657,6 +872,26 @@ Use this as the analysis step after running `export_subjectset.py`.
 
 ---
 
+### `review_volunteer.py` — Check one volunteer's answers
+
+```bash
+# who is in the export, busiest first
+python scripts/review_volunteer.py --export exports/....csv --list
+
+# review one of them
+python scripts/review_volunteer.py --export exports/....csv --user reidtosa
+
+# see what it would write, without writing it
+python scripts/review_volunteer.py --export ... --user ... --check
+```
+
+Writes a six-sheet workbook and a CSV of every classification they made, to a
+`reports` folder beside the export unless `--out` says otherwise. The same
+review the app runs under **Extra tools** — both call `kelpquest.volunteers`,
+so the two cannot drift apart. Thresholds and workflow groupings come from
+`analyze_classifications.py`, so "consensus" means the same thing here, in the
+report and in the Toolbox rejoin.
+
 ### `zooni_to_toolbox_annot.py` — Merge Zooniverse classifications back into Toolbox
 
 Reads the raw Zooniverse classifications export alongside a CoralNet-Toolbox `annotation.csv` (and optionally the Toolbox annotation JSON) and writes updated annotation files with labels and verification status assigned from the volunteer and expert votes.
@@ -695,10 +930,10 @@ All points start as `Label = "Review"`, `Verified = FALSE`. Rules are applied in
 2. **Multi crowd consensus** (workflow 30752)
    Threshold: n ≥ 3 classifications, top label agreement ≥ 67%
    → Label mapped from labelset. `Verified = TRUE`.
-   Expert result (step 1) takes precedence if both reached consensus.
-   Both steps 1–2 override an expert yes/no denial.
+   Expert result (rule 1) takes precedence if both reached consensus.
+   Both rules 1–2 override an expert yes/no denial.
 
-   *Label mapping for steps 1–2:*
+   *Label mapping for rules 1–2:*
    - Zooniverse choice text is cleaned: image markdown (`![img](url) Label`) is reduced to the trailing text; if no text follows the image, the alt text is used instead.
    - Cleaned text is looked up in the labelset JSON, then in a built-in expansions table (common alt-text shortcuts → short label codes).
    - Ambiguous or project-specific mappings can be added to `manual_overrides` in `main()`.

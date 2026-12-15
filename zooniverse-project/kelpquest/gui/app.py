@@ -1,10 +1,14 @@
 """
 The Kelp Quest desktop application.
 
-Eight stages down the left, the selected stage's settings in the middle, one
-shared log and progress bar along the bottom. Finishing a stage fills in the
-next stage's inputs and moves the selection there, so paths are never retyped
-and a transect cannot be pointed at the wrong stage by accident.
+Seven stages down the left and the tools below them, the selected page's
+settings in the middle, one shared log and progress bar along the bottom.
+Finishing a stage fills in the next stage's inputs and moves the selection
+there, so paths are never retyped and a transect cannot be pointed at the
+wrong stage by accident.
+
+The tools are pages that read an export rather than steps towards one -- see
+``pipeline.TOOLS``. They carry no tick and nothing follows them.
 
 Threading: a stage runs on a worker thread and reports through a queue the Tk
 main loop drains on a timer. Tk is not thread-safe, so no worker ever touches a
@@ -48,7 +52,7 @@ class App(ctk.CTk):
         self._worker: threading.Thread | None = None
         self._cancel = threading.Event()
         self._logo_img = None
-        self.current = pipeline.ORDER[0]
+        self.current = "start"
 
         logging_setup.setup()
         # The sink runs on whichever thread logged, so it queues rather than
@@ -163,7 +167,10 @@ class App(ctk.CTk):
 
     def _build_rail(self) -> None:
         self.rail = StageRail(
-            self, [(k, pipeline.TITLES[k]) for k in pipeline.ORDER], self.select)
+            self, [(k, pipeline.heading(k)) for k in pipeline.ORDER],
+            self.select,
+            tools=[(k, pipeline.heading(k)) for k in pipeline.TOOLS],
+            intro=[("start", pipeline.heading("start"))])
         self.rail.grid(row=1, column=0, rowspan=2, sticky="nsw")
 
     def _build_panels(self) -> None:
@@ -270,6 +277,12 @@ class App(ctk.CTk):
             # A read-only stage has nothing to check against; offering the
             # toggle would imply the Run does something it does not.
             self.check_box.grid_remove()
+        if panel.can_run:
+            self.run_btn.grid()
+        else:
+            # A page that only explains has nothing to press. Leaving the
+            # button there, greyed or not, invites the click it cannot answer.
+            self.run_btn.grid_remove()
         self._check_toggled()
         self.rail.select(key)
 
@@ -426,6 +439,12 @@ class App(ctk.CTk):
             return
 
         self.status.configure(text=f"{pipeline.TITLES[stage]} complete.")
+        if stage in pipeline.TOOLS:
+            # A tool answers a question and stops. Nothing follows it, and
+            # ticking it off would put it in a progression it is not part of.
+            if result.outputs:
+                self._reveal(Path(result.outputs[0]).parent)
+            return
         self.rail.set_status(stage, "done")
         self._advance(stage, result)
 
@@ -440,15 +459,14 @@ class App(ctk.CTk):
                 self.transect = t
                 nxt = "patches"
         elif stage == "patches":
-            # A fused run classified as it cut, so stage 3 is already done and
-            # the useful next step is the sheets.
-            if result.advance.get("classified"):
-                self.rail.set_status("classify", "done")
-                nxt = "metadata"
-            else:
-                nxt = "classify"
-        elif stage == "classify":
             nxt = "metadata"
+            if not result.advance.get("classified"):
+                # Still a legitimate state -- the sheets can be written for
+                # unlabelled patches -- but nothing downstream will say so,
+                # and an unlabelled subject asks a volunteer nothing.
+                self._log("-> These patches carry no label. "
+                          f"{pipeline.refer('rescore')} can add one before "
+                          "they go up.", "warn")
         elif stage == "metadata":
             nxt = "upload"
         elif stage == "upload":
@@ -463,20 +481,28 @@ class App(ctk.CTk):
             export_csv = result.advance.get("export_csv")
             if export_csv:
                 # The combined export feeds both of the stages that read it.
+                # The export feeds the rejoin stage and both of the tools
+                # that read an export, so all three get the path.
                 cfg.rejoin.classifications_csv = str(export_csv)
                 cfg.report.export_csv = str(export_csv)
+                cfg.volunteer.export_csv = str(export_csv)
                 self.panels["rejoin"].load()
                 self.panels["report"].load()
+                self.panels["volunteer"].load()
             nxt = "rejoin"
-        elif stage == "rejoin":
-            nxt = "report"
-        elif stage == "report":
-            self._reveal(result.outputs[0].parent if result.outputs else None)
 
         self.save_config()
         if result.outputs and stage in ("metadata", "rejoin", "report"):
             self._reveal(Path(result.outputs[0]).parent)
         if not nxt:
+            # The end of the chain. Say so, and point at the two tools that
+            # read the same export -- otherwise the last stage finishes in
+            # silence and looks as though it forgot to do something.
+            if stage == pipeline.ORDER[-1]:
+                done = "The transect is finished."
+                self.rail.set_note(done + " The extra tools below read the "
+                                          "same export whenever you want them.")
+                self._log(f"-> {done} Nothing else is waiting on it.", "ok")
             return
 
         self.panels[nxt].load()

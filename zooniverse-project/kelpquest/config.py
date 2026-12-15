@@ -164,6 +164,45 @@ class ReportSettings:
 
 
 @dataclass
+class VolunteerSettings:
+    """Checking one volunteer's answers against everyone else's.
+
+    Not a pipeline stage: it reads an export and writes a workbook, and is
+    reached from the tools section of the rail, like the report.
+    """
+
+    export_csv: str = ""
+    output_dir: str = ""
+    #: The Zooniverse user name, exactly as it appears in the export.
+    user_name: str = ""
+
+
+@dataclass
+class RetireSettings:
+    """Retiring subjects on Zooniverse, so settled patches leave the queue.
+
+    Four rules, any combination of them. The first two are worked out from an
+    export; the other two are given by hand and need a workflow ID, because
+    retirement belongs to a workflow and nothing else can say which.
+    """
+
+    export_csv: str = ""
+    output_dir: str = ""
+    #: Narrow the two export rules to one transect, or several. Safe to apply
+    #: before consensus, unlike a workflow filter: transect_id comes off the
+    #: subject, so every vote on a kept subject is kept with it.
+    transect_id: str = ""
+    #: Reached the confirmation threshold, but Zooniverse still has them out.
+    settled: bool = True
+    #: Voted "not sure", or stalled -- the decision has moved to Toolbox.
+    dead_ends: bool = False
+    subject_set_id: str = ""
+    subject_ids: str = ""
+    #: Which workflow the two manual rules retire in.
+    workflow_id: str = ""
+
+
+@dataclass
 class AppConfig:
     transect_folder: str = ""
     telemetry_csv: str = ""
@@ -184,6 +223,8 @@ class AppConfig:
     export: ExportSettings = field(default_factory=ExportSettings)
     report: ReportSettings = field(default_factory=ReportSettings)
     rejoin: RejoinSettings = field(default_factory=RejoinSettings)
+    volunteer: VolunteerSettings = field(default_factory=VolunteerSettings)
+    retire: RetireSettings = field(default_factory=RetireSettings)
 
     theme: str = "dark"
 
@@ -228,6 +269,8 @@ _NESTED = {
     "export": ExportSettings,
     "report": ReportSettings,
     "rejoin": RejoinSettings,
+    "volunteer": VolunteerSettings,
+    "retire": RetireSettings,
 }
 
 

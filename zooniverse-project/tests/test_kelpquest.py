@@ -677,9 +677,37 @@ def test_an_unknown_stage_is_reported_not_raised():
     assert "nonsense" in result.errors[0]
 
 
-def test_every_stage_has_a_title_and_a_runner():
-    assert set(pipeline.STAGES) == set(pipeline.ORDER)
-    assert set(pipeline.TITLES) == set(pipeline.ORDER)
+def test_every_page_has_a_name_and_a_runner():
+    """There are three kinds of page now, and each has its own obligations.
+
+    This used to read `set(TITLES) == set(ORDER)`, which was true while every
+    page was a numbered stage. It stopped being true the day the report moved
+    into the extra tools, and nothing said so: this file needs cv2, which the
+    usual test interpreter does not have, so it had been quietly excluded
+    from every run for as long as that was the case.
+    """
+    runnable = (*pipeline.ORDER, *pipeline.TOOLS)
+
+    # A page is a numbered stage or a tool, never both. One is a step on the
+    # road a transect travels; the other answers a question and stops.
+    assert not set(pipeline.ORDER) & set(pipeline.TOOLS)
+
+    # Anything with a button behind it has exactly one runner.
+    assert set(pipeline.STAGES) == set(runnable)
+
+    # And every page has a name, including the ones that run nothing -- so
+    # TITLES is a superset, not an equal.
+    for key in runnable:
+        assert key in pipeline.TITLES, f"{key} has no title"
+    assert "start" in pipeline.TITLES, "the Start page has no title"
+
+    # The number a page shows comes from one place, so the rail and the page
+    # heading cannot disagree about it.
+    assert pipeline.heading("transect").startswith("1.")
+    assert pipeline.heading("rejoin").startswith(f"{len(pipeline.ORDER)}.")
+    for key in pipeline.TOOLS:
+        assert not pipeline.heading(key)[0].isdigit(), (
+            f"{key} is numbered, but it is not a step in the workflow")
 
 
 # --------------------------------------------------------------------------

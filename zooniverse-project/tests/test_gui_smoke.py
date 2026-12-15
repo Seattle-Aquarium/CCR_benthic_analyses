@@ -21,9 +21,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 ctk = pytest.importorskip("customtkinter")
 
-#: Panel keys, in rail order. Imported rather than restated so a new stage
-#: cannot be added without the smoke test noticing.
+#: Panel keys, in rail order: Start here, the seven stages, then the tools.
+#: Imported rather than restated so a new stage cannot be added without the
+#: smoke test noticing.
 from kelpquest.pipeline import ORDER as STAGES  # noqa: E402
+from kelpquest.pipeline import TOOLS  # noqa: E402
+
+#: Pages above the numbered list. Not a stage and not a tool: it runs nothing.
+INTRO = ("start",)
+
+#: Every page the window builds.
+PAGES = (*INTRO, *STAGES, *TOOLS)
 
 
 @pytest.fixture(scope="module")
@@ -62,11 +70,11 @@ def app(settings_path):
 
 
 def test_every_panel_builds(app):
-    assert list(app.panels) == list(STAGES)
+    assert list(app.panels) == list(PAGES)
 
 
 def test_panels_are_laid_out_not_collapsed(app):
-    for key in STAGES:
+    for key in PAGES:
         app.select(key)
         for _ in range(4):
             app.update()
@@ -82,6 +90,197 @@ def test_the_rail_fits_every_row(app):
     bottom = max(b.winfo_y() + b.winfo_height()
                  for b in app.rail._buttons.values())
     assert bottom <= app.rail.winfo_height()
+
+
+def test_a_tool_is_reachable_but_carries_no_tick(app):
+    """A tool answers a question and stops.
+
+    The marks down the rail say how far this transect has come; a tool is not
+    a step on that road, so giving it a tick -- or worse, a done tick after it
+    runs -- would claim progress that did not happen.
+    """
+    for key in (*INTRO, *TOOLS):
+        assert key in app.rail._buttons, f"{key} has no rail row"
+        app.select(key)
+        app.update()
+        assert app.current == key
+        text = app.rail._buttons[key].cget("text")
+        for mark in app.rail.MARKS.values():
+            assert mark not in text, f"{key} shows the '{mark}' stage mark"
+
+
+def test_the_app_opens_on_an_explanation_not_on_a_control(app, settings_path):
+    """A new window lands on Start here.
+
+    Somebody opening KelpQuest for the first time used to meet a folder
+    picker and a vocabulary nobody had defined for them. The first thing on
+    screen should say what the app is for.
+    """
+    import tkinter as tk
+
+    import kelpquest.config as config
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(config, "CONFIG_PATH", settings_path)
+        from kelpquest.gui.app import App
+
+        try:
+            fresh = App()
+        except tk.TclError as exc:
+            pytest.skip(f"no display available: {exc}")
+        try:
+            for _ in range(6):
+                fresh.update()
+            assert fresh.current == "start"
+            assert fresh.heading.cget("text") == "Start here"
+        finally:
+            fresh.destroy()
+
+
+def test_a_page_with_nothing_to_run_shows_no_run_button(app):
+    """Leaving it there, greyed or not, invites the click it cannot answer."""
+    app.select("start")
+    app.update()
+    assert not app.run_btn.winfo_ismapped()
+    assert not app.check_box.winfo_ismapped()
+    app.select("patches")
+    app.update()
+    assert app.run_btn.winfo_ismapped()
+
+
+def test_the_glossary_defines_the_words_the_other_pages_use(app):
+    """Every page assumes these; this is the only place they are written."""
+    from kelpquest.gui.panels import GLOSSARY
+
+    defined = {term.lower() for term, _ in GLOSSARY}
+    for word in ("patch", "subject", "subject set", "workflow", "transect",
+                 "labelset", "toolbox"):
+        assert word in defined, f"'{word}' is used but never defined"
+
+
+def test_every_page_says_what_it_does_in_one_line(app):
+    """The subtitles used to run to three sentences of reasoning, which put
+    the explanation between the reader and the first control. The reasoning
+    now folds away; the subtitle only has to say what the page does."""
+    for key in PAGES:
+        subtitle = app.panels[key].subtitle
+        assert subtitle, f"{key} has no subtitle"
+        assert len(subtitle) <= 110, (
+            f"{key} subtitle is {len(subtitle)} chars: {subtitle}")
+
+
+def test_a_fold_starts_shut(app):
+    """The page has to make sense without opening one."""
+    from kelpquest.gui.widgets import Disclosure
+
+    found = 0
+    for key in PAGES:
+        for child in app.panels[key].winfo_children():
+            if isinstance(child, Disclosure):
+                found += 1
+                assert not child.text.winfo_ismapped(), f"{key} opens unfolded"
+    assert found, "no page folds its reasoning away"
+
+
+def test_a_fold_opens_and_shuts(app):
+    from kelpquest.gui.widgets import Disclosure
+
+    app.select("transect")
+    app.update()
+    fold = next(c for c in app.panels["transect"].winfo_children()
+                if isinstance(c, Disclosure))
+    fold.toggle()
+    app.update()
+    assert fold.text.winfo_ismapped()
+    fold.toggle()
+    app.update()
+    assert not fold.text.winfo_ismapped()
+
+
+def test_one_page_cannot_be_numbered_differently_in_two_places(app):
+    """The rail and the page heading used to format the number separately,
+    and drifted apart the day the report stopped being a stage."""
+    from kelpquest import pipeline
+
+    for key in PAGES:
+        assert app.panels[key].title == pipeline.heading(key)
+        assert pipeline.heading(key) in app.rail._buttons[key].cget("text")
+
+
+def test_a_page_refers_to_another_by_name_as_well_as_number(app):
+    from kelpquest import pipeline
+
+    assert pipeline.refer("patches") == "step 2 (Cut and classify)"
+    assert pipeline.refer("report") == "'Build the report'"
+    assert pipeline.refer("rescore") == "'Re-score the patches'"
+
+
+def test_cutting_and_labelling_are_one_step(app):
+    """They read the same 4,600 px photo, so splitting them read it twice.
+
+    As two steps the seam also leaked: a tick on the cutting page silently
+    completed the classify stage, leaving the rail showing a step that
+    nothing had visibly done.
+    """
+    from kelpquest import pipeline
+
+    assert "classify" not in pipeline.ORDER
+    assert "classify" not in pipeline.TITLES
+    assert "classify" not in app.panels
+    # The work itself did not go anywhere -- it is reached as a tool now.
+    assert "rescore" in pipeline.TOOLS
+    assert pipeline.STAGES["rescore"] is pipeline.run_classify
+
+
+def test_the_model_settings_are_shared_not_copied(app):
+    """One set of weights. The cutting step and the re-score tool both hold
+    the same card over the same config, so setting them once sets them for
+    both -- and they cannot drift apart."""
+    cutting = app.panels["patches"].model
+    rescoring = app.panels["rescore"].model
+
+    cutting.weights.set("C:/models/best.pt")
+    cutting.collect()
+    rescoring.load()
+    app.update()
+    assert rescoring.weights.get() == "C:/models/best.pt"
+
+    rescoring.device.set("0")
+    rescoring.collect()
+    cutting.load()
+    app.update()
+    assert cutting.device.get() == "0"
+
+
+def test_only_the_rescore_tool_offers_to_redraw_the_images(app):
+    """On the cutting step the images are always written -- that step is what
+    creates them -- so a tick asking whether to write them would be a lie.
+    It only means something when re-scoring patches that already exist."""
+    assert app.panels["patches"].model.burn_box is None
+    assert app.panels["rescore"].model.burn_box is not None
+
+
+def test_not_redrawing_says_the_images_will_disagree(app):
+    """The sheets would carry the new label while the patch images still show
+    the old one, and the image is what a volunteer is asked to agree with."""
+    panel = app.panels["rescore"]
+    panel.model.burn.set(False)
+    question = panel.confirm()
+    assert "NOT be redrawn" in question
+    assert "old labels" in question
+    panel.model.burn.set(True)
+    assert "redrawn with its new label" in panel.confirm()
+
+
+def test_cutting_unlabelled_is_allowed_but_says_so(app):
+    """A legitimate state -- there may be no model yet -- so it is offered,
+    but the confirmation does not pretend the patches will carry a label."""
+    panel = app.panels["patches"]
+    panel.fuse.set(False)
+    app.update()
+    assert "unlabelled" in panel.fuse_note.cget("text")
+    panel.fuse.set(True)
+    app.update()
 
 
 def test_the_rail_shows_status_with_a_mark_not_only_colour(app):
@@ -104,7 +303,8 @@ def test_the_run_button_says_what_it_will_do(app):
 
 
 def test_a_read_only_stage_hides_the_check_box(app):
-    """Stage 1 only ever reads; offering a check would imply Run writes."""
+    """Choosing the transect only ever reads; offering a check would
+    imply Run writes."""
     app.select("transect")
     app.update()
     assert not app.check_box.winfo_ismapped()
@@ -225,7 +425,7 @@ def test_mapping_with_nothing_picked_says_so_rather_than_saving(app, tmp_path):
         app.update()
 
 
-def test_the_report_stage_can_be_filtered_to_one_transect(app):
+def test_the_report_can_be_filtered_to_one_transect(app):
     """The shared multiple-choice and expert sets carry every transect's
     subjects, so without this a report meant for one summarises all of them."""
     app.panels["transect"].prefix.set("EBM_W25")
@@ -235,15 +435,15 @@ def test_the_report_stage_can_be_filtered_to_one_transect(app):
     panel = app.panels["report"]
     panel.load()
     app.update()
-    # Defaults to the transect stage 1 was pointed at rather than being typed
-    # a second time.
+    # Defaults to the transect the first step was pointed at, rather
+    # than being typed a second time.
     assert panel.transect.get() == "EBM_W25_T6"
     app.collect_all()
     assert app.cfg.report.transect_id == "EBM_W25_T6"
 
 
-def test_the_report_stage_knows_where_the_analysis_tool_is(app):
-    """It shipped as analyze_; the docs say analyse_. Stage 8 once reported it
+def test_the_report_knows_where_the_analysis_tool_is(app):
+    """It shipped as analyze_; the docs say analyse_. The report once said it
     missing while it sat in the scripts folder."""
     app.select("report")
     app.update()
@@ -323,7 +523,7 @@ def test_the_export_settings_survive_a_round_trip(app, settings_path):
     panel.refresh.set("")
 
 
-def test_stage_8_lists_the_transects_in_the_export(app, tmp_path):
+def test_the_report_lists_the_transects_in_the_export(app, tmp_path):
     """An export of the shared subject sets holds whichever transects happened
     to be in them, which is not something anybody can recall."""
     import csv

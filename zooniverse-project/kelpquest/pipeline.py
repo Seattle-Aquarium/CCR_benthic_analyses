@@ -1,5 +1,5 @@
 """
-The eight stages, and the result contract they share.
+The seven stages, the tools beside them, and the result contract they share.
 
 Every stage is ``run(ctx, progress=None, cancel=None) -> StageResult`` and none
 of them raise for an expected problem -- inspect the result instead. That keeps
@@ -29,6 +29,8 @@ from . import discovery, metadata, patches, sampling, zooniverse
 from . import export as export_mod
 from . import rejoin as rejoin_mod
 from . import report as report_mod
+from . import retire as retire_mod
+from . import volunteers as volunteers_mod
 from .config import AppConfig, default_output_dir
 from .labelset import Labelset
 from .logging_setup import get_logger
@@ -39,31 +41,86 @@ log = get_logger("pipeline")
 Progress = Callable[[float, str], None]
 
 #: Stage order, and the keys used to name a stage everywhere else.
-ORDER = ("transect", "patches", "classify", "metadata", "upload", "export",
-         "rejoin", "report")
+#: Cutting a patch and labelling it read the same photo, so they are one
+#: step. They were two, and the seam leaked: a tick on the cutting page
+#: silently completed the classify stage, which left the rail showing a step
+#: nothing had visibly done, and two differently-named pages doing one job.
+ORDER = ("transect", "patches", "metadata", "upload", "export", "rejoin")
 
+#: Tools that read an export but are not steps on the way to one. They sit
+#: below the stages, unnumbered: nothing hands work to them and they hand work
+#: to nothing, so putting them in ORDER would promise a progression that does
+#: not exist.
+#:
+#: The report is here rather than at the end of the chain because it never was
+#: a step. Rejoin is where a transect finishes -- that is the stage that writes
+#: the Toolbox import and decides where every point stands. The report
+#: summarises an export, which is a thing to do whenever somebody wants to
+#: know how the project is going, over any transect or all of them, and it
+#: changes nothing. Counting it as a stage made a transect look unfinished
+#: until a workbook had been built for it.
+TOOLS = ("rescore", "report", "volunteer", "retire")
+
+#: Every page's name, in plain words rather than in the project's own
+#: vocabulary. "Rejoin to Toolbox" said what the code does; "Decide the final
+#: labels" says what the step is for, which is what somebody meeting the app
+#: for the first time needs. The old names live on in each page's subtitle,
+#: so they can still be found by the name they are known by.
 TITLES = {
-    "transect": "Transect folder",
-    "patches": "Cut patches",
-    "classify": "Classify patches",
-    "metadata": "Write metadata",
+    "start": "Start here",
+    "transect": "Choose the transect",
+    "patches": "Cut and classify",
+    "metadata": "Write the sheets",
     "upload": "Upload to Zooniverse",
-    "export": "Export classifications",
-    "rejoin": "Rejoin to Toolbox",
+    "export": "Download the answers",
+    "rejoin": "Decide the final labels",
     "report": "Build the report",
+    "volunteer": "Check a volunteer",
+    "retire": "Retire in Zooniverse",
+    "rescore": "Re-score the patches",
 }
+
+
+def heading(key: str) -> str:
+    """A page's name as both the rail and the page itself show it.
+
+    One formatter, so a stage cannot be numbered 7 in the rail and 8 on its
+    own heading -- which is what happened while the report was still counted
+    as a stage.
+    """
+    title = TITLES.get(key, key)
+    if key in ORDER:
+        return f"{ORDER.index(key) + 1}.  {title}"
+    return title
+
+
+def refer(key: str) -> str:
+    """How one page points at another: 'step 3 (Run the model)'.
+
+    Pages used to say 'stage 3' and nothing else, which asked the reader to
+    hold a numbered map in their head and quietly went wrong the day a stage
+    moved -- when the report left the numbered list, every sentence that
+    counted past it was off by one. Naming the page as well as its number
+    fixes both: the number says where to look, the name says what to look
+    for, and both come from one place.
+    """
+    title = TITLES.get(key, key)
+    if key in ORDER:
+        return f"step {ORDER.index(key) + 1} ({title})"
+    return f"'{title}'"
+
+#: Stage count, for the places that say it in words.
+STAGE_COUNT = len(ORDER)
 
 #: Why the next stage is now worth visiting. Shown in the rail once a stage
 #: commits.
 NEXT_HINT = {
     "patches": "The transect is confirmed.",
-    "classify": "The patches are cut and listed in patches.csv.",
-    "metadata": "Every patch now carries a prediction.",
+    "metadata": "The patches are cut, labelled and listed in patches.csv.",
     "upload": "Both sheets are written.",
     "export": "The subject set exists — come back once volunteers have worked "
               "on it.",
     "rejoin": "The classifications are on disk.",
-    "report": "The answers are joined; the report summarises the same export.",
 }
 
 
@@ -695,10 +752,10 @@ def run_rejoin(ctx: Context, progress: Progress | None = None,
         r = cfg.rejoin
         if not r.toolbox_csv:
             raise ValueError("Choose the Toolbox annotations CSV — the one "
-                             "stage 4 wrote for this transect.")
+                             f"{refer('metadata')} wrote for this transect.")
         if not r.classifications_csv:
             raise ValueError("Choose the classifications export — the combined "
-                             "CSV stage 6 wrote.")
+                             f"CSV {refer('export')} wrote.")
         if not cfg.classify.labelset:
             raise ValueError("Choose the labelset JSON on the Classify page. "
                              "The rules map a volunteer's answer onto it.")
@@ -761,17 +818,102 @@ def run_report(ctx: Context, progress: Progress | None = None,
     return _guard("report", ctx.preview, work)
 
 
+def run_volunteer(ctx: Context, progress: Progress | None = None,
+                  cancel: threading.Event | None = None) -> StageResult:
+    """Score one volunteer's answers against everyone else's."""
+
+    def work() -> StageResult:
+        res = StageResult()
+        cfg = ctx.cfg
+        if not cfg.volunteer.export_csv:
+            raise ValueError("Choose the classifications export CSV.")
+        if not cfg.volunteer.user_name.strip():
+            raise ValueError("Give the volunteer's Zooniverse user name.")
+        out_dir = cfg.volunteer.output_dir or str(
+            Path(cfg.volunteer.export_csv).parent.parent / "reports")
+
+        outcome = volunteers_mod.review(
+            cfg.volunteer.export_csv, cfg.volunteer.user_name, out_dir,
+            dry_run=ctx.preview, progress=progress, cancel=cancel)
+
+        res.counts = {"classifications": outcome.rows,
+                      "subjects": outcome.subjects}
+        res.cancelled = outcome.cancelled
+        res.lines.append(outcome.summary())
+        res.warnings.extend(outcome.warnings)
+        res.errors.extend(outcome.errors)
+        res.outputs = [p for p in (outcome.output_xlsx, outcome.output_csv)
+                       if p is not None]
+        return res
+
+    return _guard("volunteer", ctx.preview, work)
+
+
+def run_retire(ctx: Context, progress: Progress | None = None,
+               cancel: threading.Event | None = None) -> StageResult:
+    """Retire settled subjects so volunteers stop being shown them."""
+
+    def work() -> StageResult:
+        res = StageResult()
+        cfg = ctx.cfg
+        out_dir = cfg.retire.output_dir or str(
+            Path(cfg.retire.export_csv).parent.parent / "reports"
+            if cfg.retire.export_csv else default_output_dir(
+                cfg.transect_folder))
+
+        # Listing a subject set is a question for Zooniverse, so that one mode
+        # needs a connection even on a check. The export rules do not, and a
+        # check that only uses those stays entirely offline.
+        if cfg.retire.subject_set_id.strip():
+            zooniverse.connect(cfg.account.username, cfg.account.project_id)
+
+        candidates = retire_mod.collect(cfg, progress=progress, cancel=cancel)
+        if cancel is not None and cancel.is_set():
+            res.cancelled = True
+            return res
+        if not candidates:
+            res.lines.append(
+                "Nothing matched. Either everything settled is already "
+                "retired on Zooniverse, or no rule is ticked.")
+            return res
+
+        # Posting needs a connection too, of course; made here rather than
+        # earlier so a check of the export rules alone never signs in.
+        if not ctx.preview:
+            zooniverse.connect(cfg.account.username, cfg.account.project_id)
+
+        outcome = retire_mod.retire(candidates, out_dir,
+                                    dry_run=ctx.preview, progress=progress,
+                                    cancel=cancel)
+        res.counts = {"retired": outcome.retired, "skipped": outcome.skipped,
+                      "failed": outcome.failed}
+        res.cancelled = outcome.cancelled
+        res.lines.append(outcome.summary())
+        res.warnings.extend(outcome.warnings)
+        res.errors.extend(outcome.errors)
+        if outcome.log_path and not ctx.preview:
+            res.outputs = [outcome.log_path]
+        return res
+
+    return _guard("retire", ctx.preview, work)
+
+
 #: Every stage, by key. The GUI dispatches through this, so adding a stage is
 #: one entry here and one panel.
 STAGES: dict[str, Callable[..., StageResult]] = {
     "transect": run_transect,
     "patches": run_patches,
-    "classify": run_classify,
+    #: Reached as a tool now, not as a stage. The function is unchanged --
+    #: scoring patches from a manifest is the same work wherever it is run
+    #: from; the cutting step simply does it inline as well.
+    "rescore": run_classify,
     "metadata": run_metadata,
     "upload": run_upload,
     "export": run_export,
     "rejoin": run_rejoin,
     "report": run_report,
+    "volunteer": run_volunteer,
+    "retire": run_retire,
 }
 
 

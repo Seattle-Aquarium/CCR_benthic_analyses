@@ -365,31 +365,46 @@ def load_labelset_map(labelset_json_path: str):
 # and the next run of either the GUI or this script picks it up. Keeping the
 # defaults in code means a correction made here is not shadowed by a stale
 # copy of it in the file.
+# Consensus labels now arrive group-qualified ("red algae - Filamentous"),
+# which is the labelset's own long_label_code format, so most of these are hit
+# directly by build_label_map and never reach this table. What is left here is
+# for answers whose wording differs from the labelset's, plus the bare-species
+# forms, kept as a fallback for older exports flattened before that change.
+#
+# Deliberately absent: a bare "Brown algae" or "Green algae" with no species
+# under it. Those used to map to BR_sarg and GR_ulva — one arbitrary member of
+# the group — so every brown algae point in the project was filed as Sargassum
+# and every green algae point as Ulva, stated as a verified label. A group with
+# no species answered is now left unmapped, which lands it as "Review" for
+# somebody to decide rather than as a confident wrong answer.
 DEFAULT_EXPANSIONS = {
+    # The labelset's wording for the two "other" choices.
+    "sessile_invert_other_sessile_invert": "SI",
+    "sessile_invert":     "SI",
+    # Bare species, for exports flattened under the old rule.
     "cca":          "RE_CCA",
     "sugar":        "KE_sugar",
     "leafy":        "RE_leaf",
-    "green_algae":  "GR_ulva",
     "boulder":      "SU_bould",
     "cobble":       "SU_cob",
     "pebble":       "SU_peb",
     "bushy":        "RE_bush",
     "silt":         "SU_silt",
-    "brown_algae":  "BR_sarg",
     "shell":        "SU_shell",
     "unknown_cannot_be_determined_from_image": "unknown",
     "sand":         "SU_sand",
     "branching":    "RE_branch",
     "sieve":         "KE_sieve",
-    "filamentous":   "RE_fil",
-    "sessile_invert": "SI",
+    # RE_filam, not RE_fil: the short code in the labelset is RE_filam, so the
+    # old value matched nothing and every red algae "Filamentous" point —
+    # 3,535 of them in one export — landed as "Review" instead of a label.
+    "filamentous":   "RE_filam",
     "5-rib":           "KE_5rib",
     "anthropogenic_debris": "SU_anth",
     "bull":              "KE_bull",
     "holdfast":          "KE_holdfas",
     "mobile_species":     "MS",
     "stipe":              "KE_stipe",
-
 }
 
 #: Where additions live: ``{"choice text": "SHORT_CODE"}``.
@@ -530,8 +545,42 @@ def extract_T0_yes_no(annotations_str):
             return ""
     return ""
 
+#: The multiple-choice follow-up tasks, most specific first. T0 is the broad
+#: group; T1-T6 are its "if kelp, is it..." branches, one per group:
+#:   T1 kelp · T2 red algae · T3 substrate · T4 brown algae · T5 green algae
+#:   T6 sessile invert
+#: Groups with no species question of their own — "Mobile species", "Not sure",
+#: "Anthropogenic debris", "Unknown" — answer T0 only and stop there.
+ANSWER_TASKS = ("T6", "T5", "T4", "T3", "T2", "T1")
+
+#: How group and species are joined. Matches the labelset's long_label_code
+#: format ("red algae - Filamentous"), so the joined answer maps straight onto
+#: a Toolbox code via build_label_map instead of needing a bare-species entry
+#: in the expansions table.
+LABEL_JOIN = " - "
+
+
 def extract_multi_chosen_label(annotations_str):
-    """Most specific available answer wins: T3 > T2 > T1 > T0."""
+    """The group from T0, qualified by whichever follow-up task was answered.
+
+    "Red algae - Filamentous", not "Filamentous". Two corrections to the
+    earlier T3 > T2 > T1 > T0 rule, both of which were putting wrong labels
+    into the Toolbox import:
+
+    * Every follow-up task is read, not just T1-T3. The workflow runs to T6,
+      so brown algae (T4), green algae (T5) and sessile invert (T6) lost their
+      species answer and fell back to the bare group — which the expansions
+      table mapped to one arbitrary member of it, filing every brown algae
+      point as Sargassum and every green algae point as Ulva whatever the
+      volunteers actually chose.
+    * The group stays on the answer. "Filamentous" is an option under red
+      algae, brown algae and green algae alike; as a bare label all three
+      counted as the same vote and mapped to the same code.
+
+    The qualified form is also the one the labelset already uses, so mapping
+    is a direct hit on long_label_code rather than a guess through
+    DEFAULT_EXPANSIONS.
+    """
     ann = safe_json_loads(annotations_str)
     if not isinstance(ann, list):
         return ""
@@ -539,11 +588,32 @@ def extract_multi_chosen_label(annotations_str):
     for d in ann:
         if isinstance(d, dict) and "task" in d:
             by_task[d.get("task")] = _annotation_value_to_string(d.get("value", ""))
-    for t in ("T3", "T2", "T1", "T0"):
-        v = norm_str(by_task.get(t, ""))
+    # Each half is cleaned before being joined, not after. The option text
+    # carries a field-guide thumbnail and often a trailing newline -- the real
+    # value is "![sugar.PNG](https://...png)Kelp" with a line break on the end
+    # -- and joining first leaves the markdown and the whitespace in the middle
+    # of the label, for every caller to deal with separately.
+    group = clean_markdown_labels(by_task.get("T0", ""))
+    sub = ""
+    for t in ANSWER_TASKS:
+        v = clean_markdown_labels(by_task.get(t, ""))
         if v:
-            return v
-    return ""
+            sub = v
+            break
+    return qualified_label(group, sub)
+
+
+def qualified_label(group, sub):
+    """Join a group and its species into the one answer consensus is counted on.
+
+    The group alone where there is no species question, or where the volunteer
+    stopped at T0 — never a bare species, which is ambiguous across groups.
+    """
+    group = norm_str(group)
+    sub = norm_str(sub)
+    if sub and group and sub != group:
+        return f"{group}{LABEL_JOIN}{sub}"
+    return sub or group
 
 
 # ============================================================

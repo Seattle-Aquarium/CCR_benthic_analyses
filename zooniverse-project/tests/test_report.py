@@ -1,5 +1,5 @@
 """
-Stage 8: finding the analysis tool, and narrowing a report to one transect.
+The report tool: finding the analysis script, and narrowing to one transect.
 
 The transect filter is the part worth testing properly. The multiple-choice
 and expert subject sets are shared by the whole project, so an export of them

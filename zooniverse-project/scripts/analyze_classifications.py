@@ -113,6 +113,20 @@ EXPERT_MIN_N         = 1
 
 NOT_SURE_RE = re.compile(r"not sure", re.IGNORECASE)
 
+#: The multiple-choice follow-up tasks, most specific first. T0 is the broad
+#: group; T1-T6 are its "if kelp, is it..." branches, one per group:
+#:   T1 kelp · T2 red algae · T3 substrate · T4 brown algae · T5 green algae
+#:   T6 sessile invert
+#: Groups with no species question of their own — "Mobile species", "Not sure",
+#: "Anthropogenic debris", "Unknown" — answer T0 only and stop there.
+ANSWER_TASKS = ("T6", "T5", "T4", "T3", "T2", "T1")
+
+#: How group and species are joined into one answer. Matches the labelset's
+#: long_label_code format ("red algae - Filamentous"), so a consensus label
+#: maps straight onto a Toolbox code instead of going through the bare-species
+#: expansions table.
+LABEL_JOIN = " - "
+
 # consensus_status -> (short outcome label, detail text).
 #
 # Three buckets, and the "Toolbox" word is reserved for exactly one of them:
@@ -330,6 +344,20 @@ def clean_answer(val: str) -> str:
     return IMG_TAG_RE.sub("", val).strip()
 
 
+def qualified_label(group: str, sub: str) -> str:
+    """Join a group and its species into the one answer consensus is counted on.
+
+    The group alone where there is no species question, and the group alone if
+    the volunteer stopped at T0 — never a bare species, which would be
+    ambiguous across groups.
+    """
+    group = (group or "").strip()
+    sub = (sub or "").strip()
+    if sub and group and sub != group:
+        return f"{group}{LABEL_JOIN}{sub}"
+    return sub or group
+
+
 def parse_json_col(series: pd.Series, col_name: str) -> list[dict | None]:
     """Parse a column of JSON strings; return list of dicts (None on failure)."""
     out = []
@@ -432,11 +460,25 @@ def parse_annotations(series: pd.Series, workflow_ids: pd.Series) -> pd.Series:
     Return the answer used for consensus for each classification.
 
     Yes/No workflows: the single task's answer (cleaned).
-    Multi-choice workflows: most-specific answered task wins (T3 > T2 > T1 > T0),
-    mirroring extract_multi_chosen_label() in zooni_to_toolbox_annot.py so that
+    Multi-choice workflows: the broad group from T0, qualified by whichever
+    follow-up task the volunteer answered — "Red algae - Filamentous".
+    Mirrors extract_multi_chosen_label() in zooni_to_toolbox_annot.py, so
     "top answer" here means the same thing as the consensus label that drives
-    the Toolbox import — a follow-up sub-choice (T1/T2/T3), not the broad T0
-    category, decides the vote.
+    the Toolbox import.
+
+    Two things this gets right that the earlier T3 > T2 > T1 > T0 rule did not:
+
+    * It reads every follow-up task. The workflow runs to T6 (see ANSWER_TASKS)
+      and the old rule stopped at T3, so brown algae, green algae and sessile
+      invert lost their sub-answer and collapsed to the bare group — which the
+      Toolbox expansions table then mapped to one arbitrary species of that
+      group, filing every brown algae point as Sargassum.
+    * It keeps the group on the answer. "Filamentous" is an option under red
+      algae (T2), brown algae (T4) and green algae (T5), and as a bare label
+      those three compare as the same answer and map to one code. The
+      labelset's own long codes are "red algae - Filamentous", "brown algae -
+      Filamentous", so the qualified form is both unambiguous and what the
+      Toolbox mapping already expects.
     """
     multi_ids = MULTI_WORKFLOW_IDS | MULTI_EXPERT_WORKFLOW_IDS
     answers = []
@@ -453,13 +495,14 @@ def parse_annotations(series: pd.Series, workflow_ids: pd.Series) -> pd.Series:
         if wf_id in multi_ids:
             by_task = {d.get("task"): d.get("value", "")
                        for d in ann if isinstance(d, dict) and "task" in d}
-            chosen = ""
-            for t in ("T3", "T2", "T1", "T0"):
-                v = _annotation_value_to_string(by_task.get(t, ""))
+            group = clean_answer(_annotation_value_to_string(by_task.get("T0", "")))
+            sub = ""
+            for t in ANSWER_TASKS:
+                v = clean_answer(_annotation_value_to_string(by_task.get(t, "")))
                 if v:
-                    chosen = v
+                    sub = v
                     break
-            answers.append(clean_answer(chosen))
+            answers.append(qualified_label(group, sub))
         else:
             answers.append(clean_answer(_annotation_value_to_string(ann[0].get("value", ""))))
     return pd.Series(answers, dtype=str)

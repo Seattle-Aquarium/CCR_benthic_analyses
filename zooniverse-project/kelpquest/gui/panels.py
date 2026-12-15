@@ -25,12 +25,16 @@ from .. import (
     metadata,
     rejoin,
     report,
+    retire,
     telemetry,
+    volunteers,
     zooniverse,
 )
+from .. import pipeline
 from ..config import default_output_dir
 from . import theme as T
 from .widgets import (
+    Disclosure,
     Card,
     Field,
     PathField,
@@ -52,12 +56,20 @@ class StagePanel(ctk.CTkScrollableFrame):
     """
 
     key = ""
+    #: Left empty: filled in from pipeline.TITLES when the page is built, so a
+    #: name is written down once rather than here and in the rail both.
     title = ""
     subtitle = ""
     run_text = "Run"
-    check_text = "Check only — write nothing"
+    #: One wording everywhere. It used to be phrased per page -- "do not
+    #: upload", "write no sheets", "do not write the workbook" -- which made
+    #: six different-looking promises out of one habit, and left the reader
+    #: checking each page for what its tick meant.
+    check_text = "Check only — change nothing"
     #: Some stages only ever read. Their check box is meaningless and is hidden.
     can_check = True
+    #: A page that only explains has nothing to run, and shows no Run button.
+    can_run = True
 
     def __init__(self, master, app):
         super().__init__(master, fg_color=T.BG)
@@ -65,6 +77,7 @@ class StagePanel(ctk.CTkScrollableFrame):
         self.app = app
         self.cfg = app.cfg
         self._row = 0
+        self.title = self.title or pipeline.heading(self.key)
         self.build()
         self.load()
 
@@ -93,9 +106,268 @@ class StagePanel(ctk.CTkScrollableFrame):
         self._row += 1
         return c
 
+    def about(self, text: str,
+              title: str = "Why this step matters") -> Disclosure:
+        """Fold a page's reasoning away above its first card.
+
+        Call it first in build(). The subtitle then only has to say what the
+        page does; everything about what it costs, what it cannot undo and
+        why it is arranged the way it is goes in here, one click away instead
+        of standing between the reader and the first control.
+        """
+        d = Disclosure(self, text, title)
+        d.grid(row=self._row, column=0, sticky="ew", pady=(0, 10), padx=(2, 4))
+        self._row += 1
+        return d
+
+    def why(self, card: Card, text: str,
+            title: str = "Why this matters") -> Disclosure:
+        """Fold the reasoning behind a card away under a one-line heading."""
+        d = Disclosure(card.body, text, title)
+        d.grid(row=card.body.grid_size()[1], column=0, sticky="ew",
+               pady=(10, 0))
+        return d
+
     def stack(self, card: Card, *widgets) -> None:
         for i, w in enumerate(widgets):
             w.grid(row=i, column=0, sticky="ew", pady=3)
+
+
+class ModelCard:
+    """The model's settings, on the page that cuts and the tool that re-scores.
+
+    Both need exactly the same five controls over exactly the same config, so
+    they hold one of these rather than each growing its own copy -- the same
+    arrangement the Zooniverse account card already uses across Upload and
+    Download. Setting the weights once therefore sets them for both.
+    """
+
+    def __init__(self, panel: StagePanel, card: Card, show_burn: bool = False):
+        self.panel = panel
+        body = card.body
+        self.weights = PathField(
+            body, "Weights", kind="file", title="Select the model weights",
+            filetypes=(("PyTorch weights", "*.pt"), ("All files", "*.*")),
+            on_change=self._weights_changed)
+        self.weights.grid(row=0, column=0, sticky="ew")
+        self.labelset = PathField(
+            body, "Labelset", kind="file",
+            title="Select the Toolbox labelset",
+            filetypes=(("Labelset JSON", "*.json"), ("All files", "*.*")),
+            on_change=self._labelset_changed)
+        self.labelset.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+
+        self.device = Field(body, "Device", width=80, hint_text="cpu",
+                            caption_width=150, validate=self._check_device)
+        self.imgsz = Field(body, "Image size", width=80, caption_width=150,
+                           validate=_check_int("match the training size"))
+        self.batch = Field(body, "Batch", width=80, caption_width=150,
+                           validate=_check_int("patches scored at a time"))
+        for i, field in enumerate((self.device, self.imgsz, self.batch)):
+            field.grid(row=2 + i, column=0, sticky="ew", pady=3)
+
+        self.burn = ctk.BooleanVar(value=True)
+        self.burn_box = None
+        if show_burn:
+            self.burn_box = checkbox(
+                body, "Redraw each patch image with its new label",
+                variable=self.burn)
+            self.burn_box.grid(row=5, column=0, sticky="w", pady=(10, 0))
+
+    # ---- state ------------------------------------------------------
+
+    def load(self) -> None:
+        c = self.panel.cfg.classify
+        self.weights.set(c.weights)
+        found = labelset.find_default()
+        self.labelset.set(c.labelset or (str(found) if found else ""))
+        self.device.set(c.device)
+        self.imgsz.set(c.imgsz)
+        self.batch.set(c.batch)
+        self.burn.set(c.burn_label)
+
+    def collect(self) -> None:
+        c = self.panel.cfg.classify
+        c.weights = self.weights.get()
+        c.labelset = self.labelset.get()
+        c.device = self.device.get() or "cpu"
+        c.imgsz = self.imgsz.int_value(c.imgsz)
+        c.batch = self.batch.int_value(c.batch)
+        if self.burn_box is not None:
+            c.burn_label = bool(self.burn.get())
+
+    def refresh(self) -> None:
+        self._weights_changed(self.weights.get())
+        self._labelset_changed(self.labelset.get())
+
+    def validate(self) -> str | None:
+        """Why the model could not be run, or None."""
+        if not classify.available():
+            return ("ultralytics is not installed in this environment, so "
+                    "nothing can be classified. Install it with:\n\n"
+                    "pip install -r requirements-app.txt")
+        if not self.weights.get():
+            return "Choose the model weights \u2014 the Weights box on this page."
+        if not Path(self.weights.get()).is_file():
+            return f"There is no file at {self.weights.get()}."
+        return None
+
+    # ---- notes ------------------------------------------------------
+
+    def _check_device(self, text: str) -> tuple[bool, str]:
+        if text.strip().lower() == "cpu":
+            return True, "slower, but works everywhere"
+        return True, "a CUDA device index \u2014 falls back to CPU if absent"
+
+    def _weights_changed(self, path: str) -> None:
+        if not classify.available():
+            self.weights.note("ultralytics is not installed in this "
+                              "environment", ok=False)
+            return
+        if not path:
+            self.weights.note("without weights the patches go out unlabelled",
+                              ok=False)
+            return
+        f = Path(path)
+        if not f.is_file():
+            self.weights.note("no file at that path", ok=False)
+            return
+        self.weights.note(f"{f.name} \u00b7 {f.stat().st_size / 1e6:.0f} MB",
+                          ok=True)
+
+    def _labelset_changed(self, path: str) -> None:
+        if not path:
+            self.labelset.note("without one, long labels fall back to the "
+                               "short code", ok=False)
+            return
+        try:
+            ls = labelset.Labelset.load(path)
+        except (OSError, ValueError) as exc:
+            self.labelset.note(str(exc), ok=False)
+            return
+        self.labelset.note(f"{len(ls)} labels", ok=True)
+
+
+# --------------------------------------------------------------------------
+#  Start here
+# --------------------------------------------------------------------------
+
+
+#: Term, then one line saying what it is. Kept as data rather than as prose
+#: because a glossary is looked things up in, not read: a reader arrives
+#: knowing which word they did not understand, and wants only that row.
+GLOSSARY = (
+    ("Transect",
+     "One dive's run along the seabed, and the folder of photos from it."),
+    ("Still", "A single photograph from that run."),
+    ("Patch",
+     "A small square cut out of a still, centred on one sample point. "
+     "This is the thing that gets a label."),
+    ("Subject", "A patch once it is on Zooniverse, where volunteers see it."),
+    ("Subject set",
+     "A batch of subjects uploaded together — usually one transect."),
+    ("Workflow",
+     "One question Zooniverse asks about a subject. This project asks two: "
+     "'is this label right?' and, when the answer is no, 'what is it then?'"),
+    ("Retired",
+     "Zooniverse has stopped showing a subject, because it has enough "
+     "answers."),
+    ("Labelset", "The list of species codes a label is allowed to be."),
+    ("Toolbox",
+     "CoralNet-Toolbox, the program the finished labels are imported into."),
+)
+
+#: Drawn rather than described. The arc is the one thing worth knowing before
+#: anything else, and six lines of diagram carry it better than a paragraph.
+ARC = """  photographs of one transect
+      |
+      |  cut a small patch at each sample point
+      v
+  patches, a few hundred per still
+      |
+      |  the model guesses each one
+      v
+  a label on every patch, right or wrong
+      |
+      |  volunteers agree or disagree
+      v
+  answers from Zooniverse
+      |
+      |  apply this project's vote rules
+      v
+  one final label per point, ready for Toolbox"""
+
+
+class StartPanel(StagePanel):
+    """What this app is, before any of it is asked for.
+
+    Everything else in the window assumes the vocabulary: patches, subjects,
+    subject sets, retirement, Toolbox. Somebody opening KelpQuest for the
+    first time has none of it, and used to meet 'Transect folder' with no way
+    to find out what a transect folder was for. This page is that way.
+    """
+
+    key = "start"
+    subtitle = ("What this app does, and the words it uses. Nothing on this "
+                "page changes anything.")
+    can_check = False
+    can_run = False
+
+    def build(self) -> None:
+        c1 = self.card(
+            "What KelpQuest is for",
+            "Turning photographs of the seabed into a labelled data point "
+            "every few centimetres — more points than anyone could label by "
+            "hand, and more trustworthy than a model labelling them alone.")
+        hint(c1.body,
+             "The model does the first pass and volunteers check it, so every "
+             "label has either a person's agreement behind it or a flag "
+             "saying nobody could agree. Pages 1 to 7 take one transect "
+             "through that, start to finish."
+             ).grid(row=0, column=0, sticky="ew")
+
+        c2 = self.card("How a photograph becomes a label")
+        ctk.CTkLabel(c2.body, text=ARC, font=T.FONT_MONO,
+                     text_color=T.TEXT_MUTED, justify="left", anchor="w"
+                     ).grid(row=0, column=0, sticky="ew")
+
+        c3 = self.card(
+            "The words this app uses",
+            "Every page assumes these. This is the only place they are "
+            "written down.")
+        for i, (term, meaning) in enumerate(GLOSSARY):
+            row = ctk.CTkFrame(c3.body, fg_color="transparent")
+            row.grid(row=i, column=0, sticky="ew", pady=2)
+            row.grid_columnconfigure(1, weight=1)
+            ctk.CTkLabel(row, text=term, font=T.FONT_H2, text_color=T.TEXT,
+                         anchor="nw", width=112, justify="left"
+                         ).grid(row=0, column=0, sticky="nw", padx=(0, 12))
+            hint(row, meaning).grid(row=0, column=1, sticky="ew")
+
+        c4 = self.card(
+            "How every page works",
+            "The same two habits everywhere, so a page you have not used "
+            "before still behaves the way you expect.")
+        hint(c4.body,
+             "**Nothing happens until you press the button.** Typing in a "
+             "field changes no files.\n\n"
+             "**Every page checks first.** Leave 'Check only' ticked and "
+             "press the button: it reports exactly what it would do and "
+             "writes nothing. Untick it to let it happen.\n\n"
+             "Marks in the list on the left say where a transect has got to — "
+             "\u25cb not yet, \u25cf in progress, \u2713 done, ! stopped on "
+             "something."
+             ).grid(row=0, column=0, sticky="ew")
+        self.why(c4,
+                 "Two pages reach off this machine: Upload to Zooniverse, and "
+                 "Retire in Zooniverse. Both name a count and ask before they "
+                 "go, because volunteers see the result immediately and a "
+                 "subject set cannot be un-created. Everything else writes "
+                 "only inside the transect's output folder.\n\n"
+                 "The extra tools at the bottom of the list are not part of "
+                 "the seven. They read an export whenever you want them and "
+                 "are not waiting on anything, so they carry no tick.",
+                 "What leaves this machine")
 
 
 # --------------------------------------------------------------------------
@@ -105,15 +377,19 @@ class StagePanel(ctk.CTkScrollableFrame):
 
 class TransectPanel(StagePanel):
     key = "transect"
-    title = "1.  Transect folder"
-    subtitle = ("Point at the folder of edited stills for one transect, and "
-                "confirm what was found. These values are stamped on every "
-                "subject and written into every sheet, so a wrong one is only "
-                "discovered much later.")
-    run_text = "Scan folder"
+    subtitle = "Point at one transect's photos, and confirm what was found."
+    run_text = "Scan the folder"
     can_check = False
 
     def build(self) -> None:
+        self.about(
+            "The site, the date and the transect ID set here are stamped on "
+            "every subject and written into every sheet this transect "
+            "produces. Nothing downstream checks them, so a wrong one "
+            "is not discovered until the patches are already on "
+            "Zooniverse under the wrong name \u2014 which is why this "
+            "page asks you to confirm what it found rather than just "
+            "getting on with it.")
         c1 = self.card("Where the stills are",
                        "Usually the 'edited' folder under transects/T#.")
         self.folder = PathField(c1.body, "Transect folder", kind="folder",
@@ -287,17 +563,30 @@ class TransectPanel(StagePanel):
 
 class PatchPanel(StagePanel):
     key = "patches"
-    title = "2.  Cut patches"
-    subtitle = ("Scatter random points over every still and cut the crop a "
-                "volunteer will see. Every number here shows its consequence, "
-                "because none of them mean much on their own.")
-    run_text = "Cut patches"
+    subtitle = ("Scatter sample points over every photo, cut the square a "
+                "volunteer will see, and label it.")
+    run_text = "Cut and classify"
 
     def build(self) -> None:
+        self.about(
+            "Cutting a patch and labelling it both need the same photo "
+            "decoded, and a photo is 4,600 px square \u2014 decoding one costs "
+            "thousands of times what the crops taken from it cost. Doing "
+            "both here reads each photo once instead of twice, which is why "
+            "this is one step and not two.\n\n"
+            "None of the numbers mean much on their own, so each shows its "
+            "consequence as you type: what the crop will measure, how close "
+            "to the edge a point may fall, how big the file will be. The "
+            "seed is the one worth knowing about \u2014 the same seed on the "
+            "same transect gives the same points, so re-running this does "
+            "not renumber everything already uploaded.\n\n"
+            "The label goes in both spreadsheets and is drawn on the patch "
+            "image itself, as the claim a volunteer is asked to agree or "
+            "disagree with. The weights chosen here therefore decide what "
+            "the subject set actually asks people.")
         c1 = self.card("Sampling",
-                       "Random points, the way CoralNet-Toolbox scatters them. "
-                       "The same seed on the same transect gives the same "
-                       "points, so a re-run does not renumber everything.")
+                       "Random points, the way CoralNet-Toolbox scatters "
+                       "them.")
         self.points = Field(c1.body, "Points per image", width=80,
                             caption_width=150, validate=self._check_points,
                             on_change=self._update)
@@ -319,16 +608,17 @@ class PatchPanel(StagePanel):
                              caption_width=150, validate=self._check_quality)
         self.stack(c2, self.scale, self.quality)
 
-        c3 = self.card("Classification",
-                       "Cutting a patch and classifying it both need the same "
-                       "still decoded, and the finished JPEG carries the "
-                       "label, so doing both here encodes each patch once "
-                       "instead of twice.")
+        c3 = self.card(
+            "The model",
+            "A YOLO classification checkpoint \u2014 best.pt from a run in "
+            "classification_model.")
+        self.model = ModelCard(self, c3)
         self.fuse = ctk.BooleanVar(value=True)
-        checkbox(c3.body, "Classify in the same pass", variable=self.fuse,
-                 command=self._update).grid(row=0, column=0, sticky="w")
+        checkbox(c3.body, "Label the patches as they are cut",
+                 variable=self.fuse, command=self._update).grid(
+                     row=6, column=0, sticky="w", pady=(10, 0))
         self.fuse_note = hint(c3.body, "")
-        self.fuse_note.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.fuse_note.grid(row=7, column=0, sticky="ew", pady=(6, 0))
 
         c4 = self.card("This run")
         self.plan = label(c4.body, "", muted=True)
@@ -402,13 +692,15 @@ class PatchPanel(StagePanel):
         weights = self.cfg.classify.weights
         if not self.fuse.get():
             self.fuse_note.configure(
-                text="Patches go out unlabelled; run stage 3 to score them.")
+                text=f"Patches go out unlabelled. "
+                     f"{pipeline.refer('rescore')} can label them later, at "
+                     f"the cost of reading every photo a second time.")
         elif weights:
             self.fuse_note.configure(text=f"Using {Path(weights).name}.")
         else:
             self.fuse_note.configure(
-                text="No weights chosen yet — set them on stage 3, or the "
-                     "patches go out unlabelled.")
+                text="No weights chosen yet, so the patches go out "
+                     "unlabelled \u2014 set them above.")
         t = self.app.transect
         if not t or not t.images:
             self.plan.configure(text="No transect scanned yet.")
@@ -430,6 +722,7 @@ class PatchPanel(StagePanel):
         self.scale.set(p.scale)
         self.quality.set(p.jpeg_quality)
         self.fuse.set(p.classify_in_same_pass)
+        self.model.load()
         self._update()
 
     def refresh(self) -> None:
@@ -441,6 +734,7 @@ class PatchPanel(StagePanel):
         """
         self.points.refresh(notify=False)
         self.margin.refresh(notify=False)
+        self.model.refresh()
         self._update()
 
     def collect(self) -> None:
@@ -452,20 +746,31 @@ class PatchPanel(StagePanel):
         p.scale = self.scale.float_value(p.scale)
         p.jpeg_quality = self.quality.int_value(p.jpeg_quality)
         p.classify_in_same_pass = bool(self.fuse.get())
+        self.model.collect()
 
     def validate(self) -> str | None:
         t = self.app.transect
         if t is None or not t.images:
-            return "Scan the transect folder first — stage 1."
+            return ("Scan the transect folder first — "
+                    f"{pipeline.refer('transect')}.")
         if self.margin.int_value(0) < self.patch_size.int_value(224) // 2:
             return ("The edge margin is smaller than half the patch, so some "
                     "patches would run off the edge of the frame.")
+        if self.fuse.get():
+            # Only when it is actually going to label: cutting unlabelled is
+            # a legitimate thing to want, and the tick is how you say so.
+            why = self.model.validate()
+            if why:
+                return (f"{why}\n\nOr untick 'Label the patches as they are "
+                        "cut' to cut them unlabelled for now.")
         return None
 
     def confirm(self) -> str | None:
         t = self.app.transect
         count = len(t.images) * self.points.int_value(50) if t else 0
-        return (f"Cut {count:,} patch images into "
+        labelled = (" and label each one" if self.fuse.get() else
+                    ", unlabelled")
+        return (f"Cut {count:,} patch images{labelled} into "
                 f"{self.cfg.output_dir}?\n\nExisting patches with the same "
                 "names are overwritten.")
 
@@ -475,116 +780,111 @@ class PatchPanel(StagePanel):
 # --------------------------------------------------------------------------
 
 
-class ClassifyPanel(StagePanel):
-    key = "classify"
-    title = "3.  Classify patches"
-    subtitle = ("Run our own model over the patches. The prediction fills the "
-                "label columns in both sheets and is burned onto the patch as "
-                "the claim a volunteer is asked to agree or disagree with, so "
-                "the weights chosen here decide what the subject set asks.")
-    run_text = "Run classification"
+class RescorePanel(StagePanel):
+    """Run the model over patches that have already been cut.
+
+    This was step 3, and as a step it was a puzzle: ticking a box on step 2
+    silently completed it, so the rail showed a stage that nothing had
+    visibly done. The work it does alone is real, though -- scoring patches
+    again with different weights, without cutting them again -- and that is a
+    thing you reach for, not a thing a transect passes through. So it is a
+    tool.
+    """
+
+    key = "rescore"
+    subtitle = ("Run the model again over patches that are already cut, "
+                "without re-cutting them.")
+    run_text = "Re-score the patches"
 
     def build(self) -> None:
-        c1 = self.card("Model", "A YOLO classification checkpoint — best.pt "
-                                "from a run in classification_model.")
-        self.weights = PathField(
-            c1.body, "Weights", kind="file", title="Select the model weights",
-            filetypes=(("PyTorch weights", "*.pt"), ("All files", "*.*")),
-            on_change=self._weights_changed)
-        self.weights.grid(row=0, column=0, sticky="ew")
-        self.labelset = PathField(
-            c1.body, "Labelset", kind="file",
-            title="Select the Toolbox labelset",
-            filetypes=(("Labelset JSON", "*.json"), ("All files", "*.*")),
-            on_change=self._labelset_changed)
-        self.labelset.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.about(
+            "Cutting reads each 4,600 px photo and takes its crops in one "
+            "pass, so labelling during the cut is nearly free. Doing it "
+            "afterwards means reading every photo a second time, because the "
+            "model is given the full-resolution crop rather than the saved "
+            "JPEG -- it has to see what it was trained on.\n\n"
+            "That cost is worth paying for the one job this does that the "
+            "cutting step cannot: trying different weights on patches that "
+            "are already cut, and already uploaded, without renumbering "
+            "anything.")
 
-        c2 = self.card("How it runs",
-                       "Patches are cut from the source still at full "
-                       "resolution, not from the saved JPEG, so the model sees "
-                       "what it was trained on.")
-        self.device = Field(c2.body, "Device", width=80, hint_text="cpu",
-                            caption_width=150, validate=self._check_device)
-        self.imgsz = Field(c2.body, "Image size", width=80, caption_width=150,
-                           validate=_check_int("match the training size"))
-        self.batch = Field(c2.body, "Batch", width=80, caption_width=150,
-                           validate=_check_int("patches scored at a time"))
-        self.stack(c2, self.device, self.imgsz, self.batch)
-        self.burn = ctk.BooleanVar(value=True)
-        checkbox(c2.body, "Write the predicted label onto each patch image",
-                 variable=self.burn).grid(row=3, column=0, sticky="w",
-                                          pady=(10, 0))
+        c1 = self.card(
+            "Which patches",
+            "Whichever transect's output folder this points at. The patch "
+            "list is read from the manifest that cutting wrote there.")
+        self.output = PathField(
+            c1.body, "Output folder", kind="folder",
+            title="Select the transect output folder",
+            on_change=self._folder_changed)
+        self.output.grid(row=0, column=0, sticky="ew")
 
-    def _check_device(self, text: str) -> tuple[bool, str]:
-        if text.strip().lower() == "cpu":
-            return True, "slower, but works everywhere"
-        return True, "a CUDA device index — falls back to CPU if absent"
+        c2 = self.card(
+            "The model",
+            "The same settings as the cutting step \u2014 changing them here "
+            "changes them there.")
+        self.model = ModelCard(self, c2, show_burn=True)
+        self.why(c2,
+                 "Leaving 'Redraw each patch image' unticked stores the new "
+                 "prediction without rewriting the JPEGs, which is much "
+                 "faster over thousands of patches.\n\n"
+                 "Be careful with it, though: the spreadsheets then carry "
+                 "the new label while the patch images still show the old "
+                 "one \u2014 and the image is what a volunteer is actually "
+                 "asked to agree with. Leave it ticked unless the patches "
+                 "are staying on this machine.",
+                 "When not to redraw the images")
 
-    def _weights_changed(self, path: str) -> None:
-        if not classify.available():
-            self.weights.note("ultralytics is not installed in this "
-                              "environment", ok=False)
-            return
+    def _folder_changed(self, path: str) -> None:
         if not path:
-            self.weights.note("without weights the patches go out unlabelled",
-                              ok=False)
+            self.output.note("scan a transect first, or pick a folder",
+                             ok=False)
             return
-        p = Path(path)
-        if not p.is_file():
-            self.weights.note("no file at that path", ok=False)
-            return
-        self.weights.note(f"{p.name} · {p.stat().st_size / 1e6:.0f} MB", ok=True)
-
-    def _labelset_changed(self, path: str) -> None:
-        if not path:
-            self.labelset.note("without one, long labels fall back to the "
-                               "short code", ok=False)
+        manifest = Path(path) / metadata.MANIFEST_NAME
+        if not manifest.is_file():
+            self.output.note(f"no {metadata.MANIFEST_NAME} there \u2014 "
+                             "nothing has been cut into this folder",
+                             ok=False)
             return
         try:
-            ls = labelset.Labelset.load(path)
+            records = metadata.read_manifest(manifest)
         except (OSError, ValueError) as exc:
-            self.labelset.note(str(exc), ok=False)
+            self.output.note(str(exc), ok=False)
             return
-        self.labelset.note(f"{len(ls)} labels", ok=True)
+        scored = sum(1 for r in records if r.classified)
+        self.output.note(f"{len(records):,} patches, {scored:,} already "
+                         f"scored", ok=True)
 
     def load(self) -> None:
-        c = self.cfg.classify
-        self.weights.set(c.weights)
-        found = labelset.find_default()
-        self.labelset.set(c.labelset or (str(found) if found else ""))
-        self.device.set(c.device)
-        self.imgsz.set(c.imgsz)
-        self.batch.set(c.batch)
-        self.burn.set(c.burn_label)
+        self.output.set(self.cfg.output_dir
+                        or default_output_dir(self.cfg.transect_folder))
+        self.model.load()
 
     def refresh(self) -> None:
-        self._weights_changed(self.weights.get())
-        self._labelset_changed(self.labelset.get())
+        self._folder_changed(self.output.get())
+        self.model.refresh()
 
     def collect(self) -> None:
-        c = self.cfg.classify
-        c.weights = self.weights.get()
-        c.labelset = self.labelset.get()
-        c.device = self.device.get() or "cpu"
-        c.imgsz = self.imgsz.int_value(c.imgsz)
-        c.batch = self.batch.int_value(c.batch)
-        c.burn_label = bool(self.burn.get())
+        self.cfg.output_dir = self.output.get()
+        self.model.collect()
 
     def validate(self) -> str | None:
-        if not classify.available():
-            return ("ultralytics is not installed in this environment, so "
-                    "nothing can be classified. Install it with:\n\n"
-                    "pip install -r requirements-app.txt")
-        if not self.weights.get():
-            return "Choose the model weights — the Weights box on this page."
-        if not Path(self.weights.get()).is_file():
-            return f"There is no file at {self.weights.get()}."
-        return None
+        folder = self.output.get()
+        if not folder:
+            return ("Choose the transect output folder \u2014 the one cutting "
+                    "wrote the patches into.")
+        if not (Path(folder) / metadata.MANIFEST_NAME).is_file():
+            return (f"There is no {metadata.MANIFEST_NAME} in {folder}, so "
+                    "there is no list of patches to score. Cut the patches "
+                    f"first \u2014 {pipeline.refer('patches')}.")
+        return self.model.validate()
 
     def confirm(self) -> str | None:
         extra = ("\n\nEach patch image will be redrawn with its new label."
-                 if self.burn.get() else "")
-        return f"Classify every patch in the manifest?{extra}"
+                 if self.model.burn.get() else
+                 "\n\nThe patch images will NOT be redrawn, so they will keep "
+                 "showing their old labels while the sheets show the new "
+                 "ones.")
+        return f"Score every patch in the manifest again?{extra}"
 
 
 # --------------------------------------------------------------------------
@@ -594,13 +894,16 @@ class ClassifyPanel(StagePanel):
 
 class MetadataPanel(StagePanel):
     key = "metadata"
-    title = "4.  Write metadata"
-    subtitle = ("Both sheets come from patches.csv, so this can be re-run on "
-                "its own after correcting the site or the date without "
-                "touching a single image.")
-    run_text = "Write metadata sheets"
+    subtitle = ("Write the two spreadsheets: one for Zooniverse, one for "
+                "Toolbox.")
+    run_text = "Write the sheets"
 
     def build(self) -> None:
+        self.about(
+            "Both sheets are built from patches.csv rather than from the "
+            "images, so this step can be re-run on its own after "
+            "correcting the site or the date \u2014 without re-cutting "
+            "a single patch.")
         c1 = self.card(
             "What gets written",
             "The Toolbox sheet is for importing the whole transect and "
@@ -660,10 +963,11 @@ class MetadataPanel(StagePanel):
     def validate(self) -> str | None:
         out = Path(self.cfg.output_dir) if self.cfg.output_dir else None
         if out is None:
-            return "Scan a transect folder first — stage 1."
+            return ("Scan a transect folder first — "
+                    f"{pipeline.refer('transect')}.")
         if not (out / metadata.MANIFEST_NAME).is_file():
             return (f"There is no {metadata.MANIFEST_NAME} in {out}. Cut the "
-                    "patches first — stage 2.")
+                    f"patches first — {pipeline.refer('patches')}.")
         return None
 
     def on_result(self, result) -> None:
@@ -721,6 +1025,17 @@ class AccountCard:
                          pady=(10, 0))
         self.note = hint(body, "")
         self.note.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        Disclosure(
+            body,
+            "In the Windows Credential Manager, which encrypts it for your "
+            "account on this machine \u2014 not in this project's folder, "
+            "which OneDrive syncs to the cloud.\n\n"
+            "The box above is never pre-filled, even when a password is "
+            "saved: a field that renders it puts it on screen for anyone "
+            "walking past, and into any screen recording. Leaving it empty "
+            "means 'unchanged', not 'none'.",
+            "Where the password is kept"
+        ).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
     # ---- state ------------------------------------------------------
 
@@ -758,13 +1073,12 @@ class AccountCard:
             self.note.configure(text=why.replace("\n\n", "  "))
             return
         saved = bool(zooniverse.stored_password(self.username.get().strip()))
+        # Only the part that changes. Where the password lives is the same
+        # sentence on both pages every time, so it sits in the fold below
+        # rather than being read past twice on the way to the one fact here.
         self.note.configure(
-            text=("The password is kept in the Windows Credential Manager, "
-                  "which encrypts it for your account on this machine — not "
-                  "in this project's folder, which OneDrive syncs. "
-                  + ("A password is saved for this username."
-                     if saved else "No password saved yet for this username."))
-        )
+            text=("A password is saved for this username." if saved
+                  else "No password saved yet for this username."))
 
     # ---- actions ----------------------------------------------------
 
@@ -834,15 +1148,16 @@ class AccountCard:
 
 class UploadPanel(StagePanel):
     key = "upload"
-    title = "5.  Upload to Zooniverse"
-    subtitle = ("The one step that leaves this machine. A check lists what "
-                "would go up without contacting Zooniverse; committing names "
-                "the subject set and the count first, because a subject set "
-                "cannot be un-created and volunteers start on it immediately.")
+    subtitle = ("Send the patches to Zooniverse, where volunteers will see "
+                "them.")
     run_text = "Upload to Zooniverse"
-    check_text = "Check only — do not upload"
 
     def build(self) -> None:
+        self.about(
+            "A check lists what would go up without contacting Zooniverse at "
+            "all. The real run names the subject set and the count "
+            "before it starts, because a subject set cannot be "
+            "un-created and volunteers begin on it immediately.")
         c1 = self.card("Zooniverse account",
                        "Sign in once; the password is remembered by Windows, "
                        "not by this app's settings file.")
@@ -927,7 +1242,7 @@ class UploadPanel(StagePanel):
         self.transect_id.configure(
             text=f"Every subject is stamped transect_id "
                  f"'{cfg.transect_id or '(not set)'}' — set the prefix on "
-                 f"stage 1.")
+                 f"{pipeline.refer('transect')}.")
         csv_path = self._metadata_csv()
         if csv_path and csv_path.is_file():
             try:
@@ -942,7 +1257,7 @@ class UploadPanel(StagePanel):
                         if done else ""))
         else:
             self.status.configure(text="No metadata.csv yet — write the sheets "
-                                       "first, stage 4.")
+                                       f"first, {pipeline.refer('metadata')}.")
 
     def collect(self) -> None:
         u = self.cfg.upload
@@ -958,9 +1273,10 @@ class UploadPanel(StagePanel):
         csv_path = self._metadata_csv()
         if not csv_path or not csv_path.is_file():
             return ("There is no metadata.csv in the output folder. Write the "
-                    "metadata sheets first — stage 4.")
+                    f"metadata sheets first — {pipeline.refer('metadata')}.")
         if not self.cfg.transect_id:
-            return ("Set the transect ID prefix on stage 1. Every subject is "
+            return (f"Set the transect ID prefix on "
+                    f"{pipeline.refer('transect')}. Every subject is "
                     "stamped with it, and it is how a classification is traced "
                     "back to a transect.")
         if self.mode.get() == "new" and not self.set_name.get():
@@ -1009,19 +1325,20 @@ class UploadPanel(StagePanel):
 
 class ExportPanel(StagePanel):
     key = "export"
-    title = "6.  Export classifications"
-    subtitle = ("Once volunteers have worked on the subjects, ask Zooniverse "
-                "for the classifications. Give every subject set the points "
-                "have passed through — a subject moves as it retires, and its "
-                "classifications stay with whichever set it was in at the "
-                "time.")
-    run_text = "Export classifications"
-    check_text = "Check only — do not generate exports"
+    subtitle = ("Ask Zooniverse for everything the volunteers have said so "
+                "far.")
+    run_text = "Download the answers"
 
     def build(self) -> None:
+        self.about(
+            "Give every subject set the points have passed through, not just "
+            "the one they were uploaded into. A subject moves as it "
+            "retires, and its classifications stay with whichever set "
+            "it was in at the time \u2014 so leaving a set out "
+            "silently loses the votes cast while it was there.")
         c0 = self.card("Zooniverse account",
-                       "The same sign-in as stage 5 — signing in on either "
-                       "page signs in for both.")
+                       f"The same sign-in as {pipeline.refer('upload')} "
+                       f"\u2014 signing in on either page signs in for both.")
         self.account = AccountCard(self, c0)
 
         c1 = self.card(
@@ -1065,7 +1382,7 @@ class ExportPanel(StagePanel):
         c2 = self.card("Where to save them",
                        "One CSV per subject set, plus a combined one with "
                        "duplicate classifications dropped. The combined file "
-                       "is what stage 7 reads.")
+                       f"is what {pipeline.refer('rejoin')} reads.")
         self.output = PathField(
             c2.body, "Export folder", kind="folder",
             title="Where should the exports go?")
@@ -1073,7 +1390,7 @@ class ExportPanel(StagePanel):
         self.combined = Field(c2.body, "Combined CSV", width=260,
                               hint_text="all_classifications.csv",
                               caption_width=150,
-                              validate=lambda s: (True, "stage 7 reads this"))
+                              validate=lambda s: (True, "the next step reads this"))
         self.combined.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         hint(c2.body, "Add a row to the Export Log sheet in tracker.xlsx "
                       "afterwards.").grid(row=2, column=0, sticky="ew",
@@ -1191,10 +1508,11 @@ class ExportPanel(StagePanel):
         # The combined file is named per transect, and the name sticks in the
         # config. Moving to the next transect without changing it would
         # overwrite the previous one's combined export, which is the file its
-        # stage 7 reads.
+        # the rejoin step reads.
         suggested = self._suggest_combined()
         if self.combined.get() and self.combined.get() != suggested:
-            self.combined.note(f"stage 1 says {suggested}", ok=False)
+            self.combined.note(f"{pipeline.refer('transect')} says "
+                               f"{suggested}", ok=False)
 
     def _suggest_combined(self) -> str:
         stem = metadata.sheet_stem(self.cfg.site_name, self.cfg.survey_date,
@@ -1256,15 +1574,16 @@ class ExportPanel(StagePanel):
 
 class RejoinPanel(StagePanel):
     key = "rejoin"
-    title = "7.  Rejoin to Toolbox"
-    subtitle = ("Apply the label rules to everything the volunteers said, "
-                "write the Toolbox import, and report where every point "
-                "stands: settled, still being classified, or waiting for a "
-                "person in Toolbox.")
-    run_text = "Rejoin to Toolbox"
-    check_text = "Check only — write no sheets"
+    subtitle = "Turn the volunteers' answers into one final label per point."
+    run_text = "Decide the final labels"
 
     def build(self) -> None:
+        self.about(
+            "This is where a transect finishes. It applies the project's vote "
+            "rules to everything the volunteers said, writes the "
+            "Toolbox import, and reports where every point stands: "
+            "settled, still being classified, or waiting for a person "
+            "in Toolbox.")
         # The counts go first, before the inputs. This is the page somebody
         # opens to ask "how much is done?", and burying the answer three cards
         # down means scrolling for it every time.
@@ -1299,8 +1618,9 @@ class RejoinPanel(StagePanel):
         self.unmapped_card.grid_remove()
 
         c1 = self.card("What to join",
-                       "The Toolbox sheet stage 4 wrote for this transect, "
-                       "and the combined export from stage 6.")
+                       f"The Toolbox sheet {pipeline.refer('metadata')} made for "
+                       f"this transect, and the combined export from "
+                       f"{pipeline.refer('export')}.")
         self.toolbox = PathField(
             c1.body, "Toolbox CSV", kind="file",
             title="Select the Toolbox annotations CSV",
@@ -1425,7 +1745,8 @@ class RejoinPanel(StagePanel):
         if self.annotations.get() and not Path(self.annotations.get()).is_file():
             return f"There is no file at {self.annotations.get()}."
         if not self.cfg.classify.labelset:
-            return ("Choose the labelset JSON on stage 3. The rules map a "
+            return (f"Choose the labelset JSON on "
+                    f"{pipeline.refer('patches')}. The rules map a "
                     "volunteer's answer onto it.")
         if not any((self.use_yn.get(), self.use_yn_exp.get(),
                     self.use_multi.get(), self.use_multi_exp.get())):
@@ -1542,19 +1863,27 @@ class RejoinPanel(StagePanel):
 
 class ReportPanel(StagePanel):
     key = "report"
-    title = "8.  Build the report"
-    subtitle = ("A multi-sheet Excel summary of an export: overview, how far "
-                "along each transect is, per workflow, per subject, per "
-                "volunteer, the answer breakdown, per source still, and "
-                "classification times.")
+    subtitle = ("An Excel summary of an export: how far along the project "
+                "is, and who answered what.")
     run_text = "Build the report"
-    check_text = "Check only — do not write the workbook"
 
     def build(self) -> None:
-        c1 = self.card("The export to summarise")
+        self.about(
+            "Eight sheets: an overview; how far along each transect is; "
+            "one row per workflow; one per subject; one per volunteer; "
+            "the breakdown of which answers were given; one per source "
+            "photo; and how long classifications took.\n\n"
+            "Nothing here changes anything \u2014 it reads an export and "
+            "writes a workbook, so it can be run as often as you like, "
+            "on any transect or all of them at once.",
+            "What is in the workbook")
+        c1 = self.card(
+            "The export to summarise",
+            f"The combined CSV from {pipeline.refer('export')}, or any "
+            "classifications export you have downloaded by hand.")
         self.export_csv = PathField(
             c1.body, "Export CSV", kind="file",
-            title="Select the classifications export",
+            title="Select the combined classifications export",
             filetypes=(("CSV", "*.csv"), ("All files", "*.*")),
             on_change=self._csv_changed)
         self.export_csv.grid(row=0, column=0, sticky="ew")
@@ -1659,7 +1988,7 @@ class ReportPanel(StagePanel):
         self.output.set(r.output_dir)
         self.workflow.set(r.workflow_id)
         self.source.set(r.source_image)
-        # Defaults to the transect stage 1 was pointed at, which is almost
+        # Defaults to the transect the first step was pointed at, almost
         # always the one being reported on. Typed once, not twice.
         self.transect.set(r.transect_id or self.cfg.transect_id)
         tool = report.analyser_path()
@@ -1689,6 +2018,384 @@ class ReportPanel(StagePanel):
         if not self.output.get():
             return "Choose where the workbook should go."
         return None
+
+
+# --------------------------------------------------------------------------
+#  Tool - Check a volunteer
+# --------------------------------------------------------------------------
+
+
+class VolunteerPanel(StagePanel):
+    """One volunteer's answers, next to what everybody else said.
+
+    Not numbered, and not in the rail's workflow list: it reads an export and
+    answers a question about a person, which is not a step on the way to
+    anything. The report says how the project is doing; this says whether one
+    volunteer can be relied on.
+    """
+
+    key = "volunteer"
+    subtitle = ("See one volunteer's answers beside what everybody else "
+                "said about the same patches.")
+    run_text = "Review this volunteer"
+
+    def build(self) -> None:
+        c1 = self.card("The export to read")
+        self.export_csv = PathField(
+            c1.body, "Export CSV", kind="file",
+            title="Select the classifications export",
+            filetypes=(("CSV", "*.csv"), ("All files", "*.*")),
+            on_change=self._csv_changed)
+        self.export_csv.grid(row=0, column=0, sticky="ew")
+        self.output = PathField(c1.body, "Report folder", kind="folder",
+                                title="Where should the workbook go?")
+        self.output.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+
+        c2 = self.card(
+            "Which volunteer",
+            "The Zooniverse user name, spelt exactly as the export has it. "
+            "Capitals do not matter.")
+        self.user = Field(c2.body, "User name", width=300,
+                          hint_text="e.g. reidtosa", caption_width=130,
+                          validate=self._check_user)
+        self.user.grid(row=0, column=0, sticky="ew")
+        button(c2.body, "List the volunteers in this export",
+               self._list_users, "ghost", width=250).grid(
+                   row=1, column=0, sticky="w", pady=(8, 0))
+        self.users_box = textbox(c2.body, height=190)
+        self.users_box.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        hint(c2.body, "Signed-out volunteers show up as not-logged-in-<hash>. "
+                      "There is no point reviewing one: the hash is a browser "
+                      "session, not a person, so each is a handful of answers "
+                      "by somebody who cannot be found again."
+             ).grid(row=3, column=0, sticky="ew", pady=(6, 0))
+
+        c3 = self.card(
+            "How the answers are judged",
+            "Each answer is compared with an expert's where there was one, "
+            "and otherwise with what the other volunteers said \u2014 never "
+            "counting their own vote.")
+        self.why(c3,
+                 "Their own vote is taken out before the others are counted. "
+                 "On a patch retired at five votes a volunteer is a fifth of "
+                 "the consensus they would otherwise be measured against, so "
+                 "leaving it in would score somebody who just agrees with "
+                 "everyone as right by definition.\n\n"
+                 "Every row carries how many others voted and how much they "
+                 "agreed, so a solid reference can be told from a thin "
+                 "one.\n\n"
+                 "Multiple-choice answers are also compared at the group "
+                 "level \u2014 kelp against red algae against substrate "
+                 "\u2014 because almost nobody agrees on the exact species, "
+                 "and a rate at that level mostly measures how hard the "
+                 "question is rather than who answered it.")
+
+        c4 = self.card(
+            "What comes out",
+            "An Excel workbook of six sheets, plus the full table as a CSV "
+            "beside it.")
+        self.why(c4,
+                 "The sheets are: a plain-language summary; every "
+                 "classification they made with the reference answer beside "
+                 "it; just the disagreements, expert ones first; the answers "
+                 "they reach for most against what the reference says; which "
+                 "answers they mix up; and how every other volunteer on the "
+                 "same patches scored.\n\n"
+                 "The CSV repeats the per-classification sheet because a "
+                 "busy volunteer runs past what Excel is comfortable with.",
+                 "What is on each sheet")
+
+    @staticmethod
+    def _check_user(text: str) -> tuple[bool, str]:
+        name = text.strip()
+        if not name:
+            return False, "a Zooniverse user name"
+        if name.lower().startswith("not-logged-in"):
+            return False, "that is a signed-out session, not a person"
+        return True, "that volunteer"
+
+    def _list_users(self) -> None:
+        """Who is actually in the export, so the name can be copied not typed.
+
+        A user name cannot be guessed and a near miss finds nothing, so the
+        list is the difference between this tool working first time and
+        somebody trying four spellings of the same person.
+        """
+        path = self.export_csv.get()
+        if not path or not Path(path).is_file():
+            self.app.warn("Choose the classifications export CSV first.")
+            return
+        size = Path(path).stat().st_size / 1e6
+        set_text(self.users_box,
+                 f"Reading {Path(path).name} ({size:,.0f} MB)...")
+        self.update_idletasks()
+        try:
+            found = volunteers.users_in(path)
+        except (OSError, ValueError) as exc:
+            set_text(self.users_box, f"Could not read the export: {exc}")
+            return
+        if not found:
+            set_text(self.users_box, "That export has no rows.")
+            return
+        named = [row for row in found
+                 if not row[0].lower().startswith("not-logged-in")]
+        anon = len(found) - len(named)
+        lines = [f"{'volunteer':<34}{'classifications':>15}{'subjects':>10}"]
+        for name, rows, subjects in named[:300]:
+            lines.append(f"{name:<34}{rows:>15,}{subjects:>10,}")
+        if len(named) > 300:
+            lines.append(f"... and {len(named) - 300:,} more, "
+                         "fewer classifications each")
+        lines += ["", f"{len(named):,} signed-in volunteer(s)"]
+        if anon:
+            lines.append(f"{anon:,} signed-out session(s), not listed")
+        lines.append("Copy a name into the box above.")
+        set_text(self.users_box, "\n".join(lines))
+
+    def _csv_changed(self, path: str) -> None:
+        if not path:
+            self.export_csv.note("")
+            return
+        p = Path(path)
+        if not p.is_file():
+            self.export_csv.note("no file at that path", ok=False)
+            return
+        self.export_csv.note(f"{p.stat().st_size / 1e6:.1f} MB", ok=True)
+        if not self.output.get():
+            self.output.set(p.parent.parent / "reports"
+                            if p.parent.name == "exports" else p.parent / "reports")
+
+    def load(self) -> None:
+        v = self.cfg.volunteer
+        # Falls back to whichever export the other two export-reading pages
+        # were pointed at, which is almost always the one meant here too.
+        self.export_csv.set(v.export_csv or self.cfg.report.export_csv
+                            or self.cfg.rejoin.classifications_csv)
+        self.output.set(v.output_dir)
+        self.user.set(v.user_name)
+        # Setting the export path fires the handler that would fill the folder
+        # in, but the line above then writes the stored (empty) value over it.
+        # Derived here instead, so the page is runnable the first time it is
+        # opened rather than refusing until the CSV is picked a second time.
+        if not self.output.get() and self.export_csv.get():
+            self._csv_changed(self.export_csv.get())
+
+    def collect(self) -> None:
+        v = self.cfg.volunteer
+        v.export_csv = self.export_csv.get()
+        v.output_dir = self.output.get()
+        v.user_name = self.user.get().strip()
+
+    def validate(self) -> str | None:
+        if not report.available():
+            return (f"The analysis tool is missing: {report.analyser_path()}. "
+                    "This page borrows its vote-counting rules, so the two "
+                    "always agree on what consensus means.")
+        if not self.export_csv.get():
+            return "Choose the classifications export CSV."
+        if not Path(self.export_csv.get()).is_file():
+            return f"There is no file at {self.export_csv.get()}."
+        if not self.user.get().strip():
+            return ("Give the volunteer's Zooniverse user name. "
+                    "'List the volunteers in this export' shows the spelling.")
+        if not self.output.get():
+            return "Choose where the workbook should go."
+        return None
+
+
+# --------------------------------------------------------------------------
+#  Tool - Retire in Zooniverse
+# --------------------------------------------------------------------------
+
+
+class RetirePanel(StagePanel):
+    """Take settled patches out of the volunteers' queue.
+
+    The only page besides Upload that changes something on Zooniverse, and the
+    only one that changes what other people are looking at, so the check is
+    worth more here than anywhere else: it lists exactly what would go, and the
+    confirmation puts the count in the question.
+    """
+
+    key = "retire"
+    subtitle = ("Stop volunteers being shown patches whose answer is already "
+                "settled.")
+    run_text = "Retire on Zooniverse"
+
+    def build(self) -> None:
+        c1 = self.card(
+            "Worked out from an export",
+            f"Reads the combined CSV from {pipeline.refer('export')}. Both "
+            "rules use the same vote thresholds as the report and the Toolbox "
+            "rejoin, so 'settled' here means what Verified means there. Leave "
+            "both unticked to retire only what you name below.")
+        self.export_csv = PathField(
+            c1.body, "Export CSV", kind="file",
+            title="Select the combined classifications export",
+            filetypes=(("CSV", "*.csv"), ("All files", "*.*")),
+            on_change=self._csv_changed)
+        self.export_csv.grid(row=0, column=0, sticky="ew")
+        self.output = PathField(c1.body, "Log folder", kind="folder",
+                                title="Where should the retire log go?")
+        self.output.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.transect = Field(c1.body, "Transect IDs", width=360,
+                              hint_text="every transect in the export",
+                              caption_width=150)
+        self.transect.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+
+        self.settled_var = ctk.BooleanVar(value=True)
+        self.settled_box = checkbox(
+            c1.body, "Settled, but Zooniverse is still showing them",
+            variable=self.settled_var)
+        self.settled_box.grid(row=3, column=0, sticky="w", pady=(10, 0))
+        hint(c1.body, "Reached the confirmation threshold — the crowd or an "
+                      "expert has decided — and Zooniverse has not retired "
+                      "them yet, so volunteers are still voting on an answer "
+                      "that is not in doubt. Nothing is lost by retiring "
+                      "these; the votes already cast stay where they are."
+             ).grid(row=4, column=0, sticky="ew", padx=(26, 0), pady=(2, 0))
+
+        self.dead_var = ctk.BooleanVar(value=False)
+        self.dead_box = checkbox(
+            c1.body, "Dead ends — no verdict is coming",
+            variable=self.dead_var)
+        self.dead_box.grid(row=5, column=0, sticky="w", pady=(10, 0))
+        hint(c1.body, "Volunteers voted 'not sure', or the subject was "
+                      "retired from a stage without reaching the threshold. "
+                      "The decision has moved to Toolbox either way. Most of "
+                      "these are already retired on Zooniverse, so this "
+                      "usually finds only the handful that are not."
+             ).grid(row=6, column=0, sticky="ew", padx=(26, 0), pady=(2, 0))
+
+        c2 = self.card(
+            "Named by hand",
+            "For a transect finished in Toolbox, or a cleanup the export "
+            "cannot work out. Both need the workflow ID: retirement belongs "
+            "to a workflow, not to a subject, and retiring in the wrong one "
+            "does nothing at all.")
+        self.workflow = Field(c2.body, "Workflow ID", width=140,
+                              hint_text="required for the two below",
+                              caption_width=150,
+                              validate=_check_digits("that workflow"))
+        self.workflow.grid(row=0, column=0, sticky="ew")
+        self.subject_set = Field(c2.body, "Subject set ID", width=140,
+                                 hint_text="none", caption_width=150,
+                                 validate=_check_digits("everything in it"))
+        self.subject_set.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        label(c2.body, "Subject IDs").grid(row=2, column=0, sticky="w",
+                                           pady=(10, 2))
+        self.subject_ids = ctk.CTkTextbox(
+            c2.body, height=90, font=T.FONT_MONO, fg_color=T.FIELD_BG,
+            text_color=T.TEXT, border_width=1, border_color=T.BORDER,
+            corner_radius=6, wrap="word")
+        self.subject_ids.grid(row=3, column=0, sticky="ew")
+        hint(c2.body, "Commas, spaces or one per line."
+             ).grid(row=4, column=0, sticky="ew", pady=(4, 0))
+
+        c3 = self.card(
+            "What happens",
+            "A check lists what would go and retires nothing. The real run "
+            "asks once, with the count in the question.")
+        self.why(c3,
+                 "A check of the two export rules does not even sign in; "
+                 "naming a subject set does, because only Zooniverse knows "
+                 "what is in one.\n\n"
+                 f"The real run posts in batches of {retire.BATCH}, writing "
+                 f"every subject to {retire.RETIRE_LOG_NAME} in the log "
+                 "folder as it goes. A subject already in that log is "
+                 "skipped, so running this twice costs nothing and a run "
+                 "that stopped half way can simply be run again.\n\n"
+                 "None of it is permanent: unretire_subjects on the same "
+                 "workflow puts a subject back, and classifications already "
+                 "made are untouched either way.",
+                 "What it sends, and how to undo it")
+
+    def _csv_changed(self, path: str) -> None:
+        if not path:
+            self.export_csv.note("")
+            return
+        p = Path(path)
+        if not p.is_file():
+            self.export_csv.note("no file at that path", ok=False)
+            return
+        self.export_csv.note(f"{p.stat().st_size / 1e6:.1f} MB", ok=True)
+        if not self.output.get():
+            self.output.set(p.parent.parent / "reports"
+                            if p.parent.name == "exports" else p.parent / "reports")
+
+    def load(self) -> None:
+        r = self.cfg.retire
+        self.export_csv.set(r.export_csv or self.cfg.report.export_csv
+                            or self.cfg.rejoin.classifications_csv)
+        self.output.set(r.output_dir)
+        self.transect.set(r.transect_id or self.cfg.transect_id)
+        self.settled_var.set(bool(r.settled))
+        self.dead_var.set(bool(r.dead_ends))
+        self.workflow.set(r.workflow_id)
+        self.subject_set.set(r.subject_set_id)
+        set_text(self.subject_ids, r.subject_ids)
+        self.subject_ids.configure(state="normal")
+        if not self.output.get() and self.export_csv.get():
+            self._csv_changed(self.export_csv.get())
+
+    def collect(self) -> None:
+        r = self.cfg.retire
+        r.export_csv = self.export_csv.get()
+        r.output_dir = self.output.get()
+        r.transect_id = self.transect.get()
+        r.settled = bool(self.settled_var.get())
+        r.dead_ends = bool(self.dead_var.get())
+        r.workflow_id = self.workflow.get()
+        r.subject_set_id = self.subject_set.get()
+        r.subject_ids = self.subject_ids.get("1.0", "end").strip()
+
+    def validate(self) -> str | None:
+        r = self.cfg.retire
+        by_hand = bool(r.subject_set_id.strip() or r.subject_ids.strip())
+        if not (r.settled or r.dead_ends or by_hand):
+            return ("Nothing is selected. Tick one of the two rules, or name "
+                    "a subject set or some subject IDs below.")
+        if (r.settled or r.dead_ends):
+            if not r.export_csv:
+                return ("Choose the classifications export — the settled and "
+                        "dead-end rules are worked out from it.")
+            if not Path(r.export_csv).is_file():
+                return f"There is no file at {r.export_csv}."
+            if not report.available():
+                return (f"The analysis tool is missing: "
+                        f"{report.analyser_path()}. Those two rules borrow "
+                        "its vote thresholds, so retiring and the report "
+                        "always agree on what 'settled' means.")
+        if by_hand and not r.workflow_id.strip():
+            return ("Give the workflow ID. Retirement belongs to a workflow, "
+                    "not to a subject — without it there is nothing to post "
+                    "to.")
+        if not self.output.get():
+            return "Choose where the retire log should go."
+        ok, why = zooniverse.client_available()
+        if not ok:
+            return why
+        return None
+
+    def confirm(self) -> str | None:
+        """Ask with the real count, found the same way the run will find it.
+
+        A number in the question is the difference between a decision and a
+        reflex, and the only way to get the number is to go and look.
+        """
+        try:
+            candidates = retire.collect(self.cfg)
+        except Exception as exc:                  # noqa: BLE001
+            return (f"Could not work out what to retire: {exc}\n\n"
+                    "Try the check first.")
+        if not candidates:
+            return ("Nothing matched — everything settled is already retired "
+                    "on Zooniverse.\n\nRun anyway?")
+        result = retire.RetireResult(candidates=candidates)
+        for candidate in candidates:
+            result.by_rule[candidate.rule] = result.by_rule.get(
+                candidate.rule, 0) + 1
+        return result.question()
 
 
 # --------------------------------------------------------------------------
@@ -1734,6 +2441,7 @@ def _check_float(text: str) -> tuple[bool, str]:
     return True, "between subject saves"
 
 
-#: In rail order. The app builds one of each.
-PANELS = (TransectPanel, PatchPanel, ClassifyPanel, MetadataPanel,
-          UploadPanel, ExportPanel, RejoinPanel, ReportPanel)
+#: In rail order: the seven stages, then the tools under them.
+PANELS = (StartPanel, TransectPanel, PatchPanel, MetadataPanel,
+          UploadPanel, ExportPanel, RejoinPanel,
+          RescorePanel, ReportPanel, VolunteerPanel, RetirePanel)
