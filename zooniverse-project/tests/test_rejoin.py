@@ -70,13 +70,14 @@ class Export:
 
     def add(self, workflow_id: int, annotations: str, subject_id: str,
             row: int, column: int, times: int = 1, retired: bool = False,
-            reason: str = "consensus", classification_id: int | None = None):
+            reason: str = "consensus", classification_id: int | None = None,
+            user: str | None = None):
         for _ in range(times):
             cid = classification_id if classification_id is not None else self._next
             self._next += 1
             self.rows.append({
                 "classification_id": cid,
-                "user_name": f"volunteer{cid}",
+                "user_name": user or f"volunteer{cid}",
                 "workflow_id": workflow_id,
                 "workflow_name": "test",
                 "created_at": "2025-02-01 00:00:00 UTC",
@@ -541,3 +542,98 @@ def test_the_linker_reads_the_same_file_the_app_writes(unmapped_scenario,
         json.loads(Path(labelset).read_text(encoding="utf-8")))
     assert linker.map_to_toolbox_codes("Ribbon", label_map) == (
         "SU_silt", "substrate - Silt")
+
+
+# --------------------------------------------------------------------------
+#  leaving a volunteer out
+# --------------------------------------------------------------------------
+#
+# Further than the report goes: this changes the label that travels to
+# Toolbox and into the percent cover. So the two things tested are that the
+# votes really are gone before the rules run, and that the outputs cannot
+# land on top of the import somebody meant to keep.
+
+
+def test_the_output_names_carry_who_was_left_out():
+    assert rejoin.without_suffix(["clickbot"]) == "_without-clickbot"
+    assert rejoin.without_suffix(["a", "b"]) == "_without-2-volunteers"
+    assert rejoin.without_suffix([]) == ""
+    assert rejoin.without_suffix(None) == ""
+    assert (rejoin._named("toolbox_import.csv", "_without-clickbot")
+            == "toolbox_import_without-clickbot.csv")
+    assert rejoin._named("toolbox_import.csv", "") == "toolbox_import.csv"
+
+
+@pytest.fixture
+def one_vote_short(tmp_path: Path, labelset: Path):
+    """One point at three yes to two no, one of the no votes a named account.
+
+    Below the five votes the crowd rule needs either way, so the point is
+    unresolved; what is checked here is the bookkeeping, which is where a
+    what-if run can do damage.
+    """
+    toolbox = _toolbox_csv(tmp_path / "toolbox.csv", [(10, 20)])
+    ex = Export()
+    ex.add(YN_CROWD, _yesno("Yes"), "s10", 10, 20, times=3, retired=True)
+    ex.add(YN_CROWD, _yesno("No"), "s10", 10, 20, times=1, retired=True)
+    ex.add(YN_CROWD, _yesno("No"), "s10", 10, 20, times=1, retired=True,
+           user="clickbot")
+    return toolbox, ex.write(tmp_path / "classifications.csv"), labelset
+
+
+def test_their_votes_are_dropped_before_the_rules_see_them(one_vote_short,
+                                                           tmp_path):
+    toolbox, classifications, labelset = one_vote_short
+    result = rejoin.rejoin(toolbox, classifications, labelset,
+                           tmp_path / "out", exclude_users="clickbot",
+                           dry_run=True)
+    assert result.ok, result.errors
+    assert result.excluded["names"] == ["clickbot"]
+    assert result.excluded["rows"] == 1
+    assert any("4 classification(s) read" in line for line in result.lines), (
+        result.lines)
+
+
+def test_a_what_if_run_cannot_overwrite_the_real_import(one_vote_short,
+                                                        tmp_path):
+    """`toolbox_import.csv` is a file somebody imports. A run with an
+    account's votes left out writing to that name would be silent and
+    unrecoverable."""
+    toolbox, classifications, labelset = one_vote_short
+    out = tmp_path / "out"
+    rejoin.rejoin(toolbox, classifications, labelset, out,
+                  exclude_users="clickbot", dry_run=False)
+    names = sorted(p.name for p in out.glob("*"))
+    assert "toolbox_import.csv" not in names, names
+    assert "toolbox_import_without-clickbot.csv" in names, names
+
+
+def test_an_ordinary_run_still_writes_the_plain_names(one_vote_short,
+                                                      tmp_path):
+    toolbox, classifications, labelset = one_vote_short
+    out = tmp_path / "out"
+    rejoin.rejoin(toolbox, classifications, labelset, out, dry_run=False)
+    names = sorted(p.name for p in out.glob("*"))
+    assert "toolbox_import.csv" in names, names
+    assert not any("without" in n for n in names), names
+
+
+def test_the_run_says_the_labels_are_a_what_if(one_vote_short, tmp_path):
+    toolbox, classifications, labelset = one_vote_short
+    result = rejoin.rejoin(toolbox, classifications, labelset,
+                           tmp_path / "out", exclude_users="clickbot",
+                           dry_run=True)
+    assert any("what-if" in w for w in result.warnings), result.warnings
+    assert "clickbot" in result.status_block()
+
+
+def test_leaving_out_a_name_nobody_has_changes_nothing_and_says_so(
+        one_vote_short, tmp_path):
+    toolbox, classifications, labelset = one_vote_short
+    result = rejoin.rejoin(toolbox, classifications, labelset,
+                           tmp_path / "out", exclude_users="nobody-by-that-name",
+                           dry_run=True)
+    assert result.ok, result.errors
+    assert result.excluded["rows"] == 0
+    assert any("nobody-by-that-name" in w for w in result.warnings), (
+        result.warnings)

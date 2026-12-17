@@ -30,6 +30,7 @@ from . import export as export_mod
 from . import rejoin as rejoin_mod
 from . import report as report_mod
 from . import retire as retire_mod
+from . import training as training_mod
 from . import volunteers as volunteers_mod
 from .config import AppConfig, default_output_dir
 from .labelset import Labelset
@@ -59,7 +60,7 @@ ORDER = ("transect", "patches", "metadata", "upload", "export", "rejoin")
 #: know how the project is going, over any transect or all of them, and it
 #: changes nothing. Counting it as a stage made a transect look unfinished
 #: until a workbook had been built for it.
-TOOLS = ("rescore", "report", "volunteer", "retire")
+TOOLS = ("rescore", "report", "volunteer", "training", "retire")
 
 #: Every page's name, in plain words rather than in the project's own
 #: vocabulary. "Rejoin to Toolbox" said what the code does; "Decide the final
@@ -76,6 +77,7 @@ TITLES = {
     "rejoin": "Decide the final labels",
     "report": "Build the report",
     "volunteer": "Check a volunteer",
+    "training": "Check the training set",
     "retire": "Retire in Zooniverse",
     "rescore": "Re-score the patches",
 }
@@ -766,6 +768,7 @@ def run_rejoin(ctx: Context, progress: Progress | None = None,
             annotations_json=r.annotations_json or None,
             use_yn=r.use_yesno, use_yn_exp=r.use_yesno_expert,
             use_multi=r.use_multi, use_multi_exp=r.use_multi_expert,
+            exclude_users=r.exclude_users,
             dry_run=ctx.preview, progress=progress, cancel=cancel)
 
         res.counts = {"points": outcome.toolbox_rows, **outcome.counts}
@@ -804,6 +807,7 @@ def run_report(ctx: Context, progress: Progress | None = None,
             workflow_id=cfg.report.workflow_id,
             source_image=cfg.report.source_image,
             transect_id=cfg.report.transect_id,
+            exclude_users=cfg.report.exclude_users,
             check_queues=cfg.report.check_queues,
             queue_set_ids=cfg.report.queue_set_ids,
             dry_run=ctx.preview, progress=progress, cancel=cancel)
@@ -849,6 +853,37 @@ def run_volunteer(ctx: Context, progress: Progress | None = None,
         return res
 
     return _guard("volunteer", ctx.preview, work)
+
+
+def run_training(ctx: Context, progress: Progress | None = None,
+                 cancel: threading.Event | None = None) -> StageResult:
+    """Score every answer given on a subject whose answer we already knew."""
+
+    def work() -> StageResult:
+        res = StageResult()
+        cfg = ctx.cfg
+        if not cfg.training.export_csv:
+            raise ValueError("Choose the classifications export CSV.")
+        out_dir = cfg.training.output_dir or str(
+            Path(cfg.training.export_csv).parent.parent / "reports")
+
+        outcome = training_mod.review(
+            cfg.training.export_csv, out_dir, dry_run=ctx.preview,
+            subject_set_ids=(cfg.training.subject_set_ids
+                             if cfg.training.check_set else ""),
+            progress=progress, cancel=cancel)
+
+        res.counts = {"answers": outcome.rows, "subjects": outcome.subjects,
+                      "volunteers": outcome.volunteers}
+        res.cancelled = outcome.cancelled
+        res.lines.append(outcome.summary())
+        res.warnings.extend(outcome.warnings)
+        res.errors.extend(outcome.errors)
+        res.outputs = [p for p in (outcome.output_xlsx, outcome.output_csv)
+                       if p is not None]
+        return res
+
+    return _guard("training", ctx.preview, work)
 
 
 def run_retire(ctx: Context, progress: Progress | None = None,
@@ -915,6 +950,7 @@ STAGES: dict[str, Callable[..., StageResult]] = {
     "rejoin": run_rejoin,
     "report": run_report,
     "volunteer": run_volunteer,
+    "training": run_training,
     "retire": run_retire,
 }
 

@@ -22,8 +22,11 @@ zooniverse-project/
 │   ├── zooniverse.py                   ← create subjects
 │   ├── export.py                       ← download the classifications
 │   ├── report.py                       ← the Excel summary
+│   ├── queues.py                       ← what is still queued, as against what the export sees
 │   ├── rejoin.py                       ← the label rules, back onto Toolbox
 │   ├── volunteers.py                   ← check one volunteer against the rest
+│   ├── training.py                     ← how everyone does on the known-answer subjects
+│   ├── retire.py                       ← retire settled subjects on Zooniverse
 │   ├── pipeline.py                     ← the seven stages, the tools, and their contract
 │   └── gui/                            ← window, stage rail and panels
 ├── scripts/                            ← the original command-line tools
@@ -360,6 +363,12 @@ Outputs land in the folder you choose:
 | `subject_status.csv` | every point with its status, reason, subject IDs and retirement |
 | `unmapped_multi_consensus_labels.csv` | consensus labels the labelset could not name, with counts |
 
+Volunteers can be left out of the vote rules here as well as in the report —
+see [Leaving a volunteer out](#leaving-a-volunteer-out). It goes further here
+than it does there: the report only changes numbers, while this changes the
+label that travels to Toolbox and into the percent cover, so every output is
+renamed when it is used.
+
 ### Labels the labelset could not name
 
 Sometimes the volunteers agree and the point still will not resolve, because
@@ -481,6 +490,47 @@ Left empty, every transect in the export is summarised. The filter matches the
 not `EBM_T6` — and subjects uploaded before that field existed carry none, so a
 filtered report cannot see them. An unfiltered run says how many those are.
 
+### Where a subject was classified, and what each stage said
+
+Deciding a final label does not turn on the one verdict. It turns on whether
+the crowd was split, whether an expert disagreed, and where the votes came
+from — and `Total Classifications: 14` answers none of that. So each stage gets
+three columns of its own in **Subject Summary**:
+
+| Column | |
+|---|---|
+| `<stage> — Votes` | classifications in that stage that carried an answer |
+| `<stage> — Agreement (0-1)` | the winning answer's share of them |
+| `<stage> — Top Answer` | that answer, as text — `Yes`, `No / Not sure`, `Red algae - Leafy` |
+
+for all four stages, twelve columns, always in the same order so two subjects'
+rows line up. They are **blank, not zero**, for a stage the subject never
+reached: 0% agreement and "never asked" are different claims, and a filter for
+weak agreement should not collect every subject that was never asked.
+
+Alongside them, `Path Through The Workflows` says the same thing as one line
+you can read:
+
+> Yes/No public: 12 vote(s), 67% "Yes" (retired)  →  Yes/No expert: 2 vote(s), 50% "No / Not sure", tied (retired)
+
+The columns are for sorting and filtering; the line is for reading one
+subject's history without tracking twelve cells across a screen. It is ordered
+by **when each stage first saw the subject**, not by a canonical order, because
+there isn't one — a subject denied in Yes/No goes to Multi-choice, one that
+stalled goes to expert review, and some go to both.
+
+**Watch the ties.** Where a stage's votes split evenly, the winning answer is
+settled by the alphabet, so `Top Answer` there is not a verdict — two experts
+voting one each is a tie, not an expert overruling the crowd. The path marks
+those `tied`, and they are the rows with agreement at or below 0.5. Filter on
+that before reading two stages' answers as a disagreement.
+
+It is worth knowing how often that actually matters. On PKB_S25_T1, 1,110
+subjects were seen in both Yes/No stages and 347 of them have a different top
+answer in each. Only **5** of those 347 are ties; the other **342** are a real
+expert majority against the crowd — which is exactly the pile worth opening in
+Toolbox first.
+
 ### What "retired" means in the workbook
 
 Retirement on Zooniverse belongs to a **workflow**, not to a subject and not to
@@ -577,6 +627,92 @@ subjects denied in Yes/No, which is the only way into the Multi-choice set — s
 it stays quiet on a complete export, and quiet on a fresh transect where
 nothing has been denied yet.
 
+### Leaving a volunteer out
+
+Both the report and the Toolbox rejoin have a **Volunteers to leave out** box.
+Name an account and its classifications are dropped from the export before
+anything counts them — before the vote thresholds most of all. Normally empty.
+
+It exists because of one real case. An account cast 2,223 classifications on
+transect `SOS_S25_T5` in a single evening, median 1.2 seconds each, answering
+`No / Not sure` every time but ten. On the training subjects, where the answer
+is known, it scored 0 of 741. Measured against the crowd instead it looked 79%
+right, because most patches genuinely are "no" — which is exactly why the
+training check exists.
+
+The question that mattered was not whether the account was careless but
+whether it had changed any label. Leaving it out and running the report again
+answers that:
+
+> 18 of the 2,188 subjects it touched change outcome, every one of them from
+> **Needs Toolbox Review** to **Verified — Yes/No (crowd)**. Sixteen are the
+> same arithmetic: 13 of 18 yes is 72.2%, under the 75% threshold; 13 of 17 is
+> 76.5%, over it. One vote, on the wrong side of the line.
+
+That is 0.8% of the subjects, and a 1% change in the Toolbox pile for that
+transect — but it more than tripled the crowd-verified count among the
+subjects involved, from 7 to 25. One account voting one way can only ever
+destroy a verification, never create one, so the effect is entirely in one
+direction.
+
+**Where the exclusion happens is the whole feature.** The rows go before
+`compute_consensus` sees them, so every *Verified* and *Needs Toolbox Review*
+figure is recomputed without those votes. Dropping the rows from the finished
+table instead would hide the person's answers while every verdict still rested
+on the votes they cast — which is the one question anybody runs this for.
+`tests/test_report.py` builds a patch sitting at 13 yes to 5 no and asserts it
+is unresolved with the vote and settled without it.
+
+**It is a comparison, not a correction.** Zooniverse counted those votes,
+retired subjects on them, and has no idea they are being left out here. Two
+reports side by side are the answer; neither on its own is. So the outputs are
+renamed rather than overwritten:
+
+| Run | Report | Rejoin |
+| --- | --- | --- |
+| Normal | `classification_report_<stamp>.xlsx` | `toolbox_import.csv` |
+| Leaving `clickbot` out | `..._without-clickbot.xlsx` | `toolbox_import_without-clickbot.csv` |
+| Leaving several out | `..._without-3-volunteers.xlsx` | `toolbox_import_without-3-volunteers.csv` |
+
+`toolbox_import.csv` is a file somebody imports, and the rejoin's labels travel
+into the percent cover, so a what-if run must not be able to land on top of the
+real one. The workbook also carries a row above its numbers naming whoever was
+left out, for whoever opens it next week without having run it.
+
+Names are matched exactly bar case and surrounding spaces, and several are
+separated with commas. A name that matches nothing is **said**, not ignored —
+otherwise a typo looks exactly like a clean run.
+
+### Can the classifications just be removed from Zooniverse?
+
+Not by us, and this is worth knowing before anybody goes looking.
+
+* **Deleting classifications.** The Panoptes API has
+  `DELETE /api/classifications/:id`, but the documented permission is only
+  *"A User may delete an incomplete classification"* — a volunteer abandoning
+  one mid-answer. Nothing documents a project owner removing somebody's
+  finished classifications. Zooniverse staff have done this for projects hit by
+  vandalism, so the route is **email Zooniverse support and ask**, not an API
+  call.
+* **Un-retiring subjects.** `POST /api/workflows/:id/unretire_subjects`
+  (`Workflow.unretire_subjects` in `panoptes_client`) does exist, and the app's
+  retire tool is the mirror of it. But in the Panoptes source
+  (`app/workers/unretire_subject_worker.rb`) it clears `retired_at` and
+  `retirement_reason` and nothing else — `classifications_count` is untouched.
+  The retirement check then runs again on the next classification, so a subject
+  that retired on the count looks very likely to re-retire at once. Un-retiring
+  on its own does not buy the subject fresh votes.
+* **Making cast votes not count.** `classifications_count` is recalculated
+  from the classification rows on every counted classification, and nothing in
+  the API lets us write it. There is no documented way to make a vote already
+  cast stop counting toward retirement.
+
+So the practical position: the votes are in the record, the subjects stayed
+retired on them, and what we can do is measure what they changed and decide
+the affected patches ourselves. That is what the box above is for. If the
+scale ever justifies it, support can be asked to remove an account's
+classifications and reset the counts — that is their tooling, not ours.
+
 ## Check a volunteer
 
 The report says how the *project* is doing. This says whether one *person* can be
@@ -649,6 +785,158 @@ shows the first 20,000 rows and the CSV has all of them):
 
 Signed-out volunteers (`not-logged-in-<hash>`) are counted in the list but
 cannot usefully be reviewed: the hash is a browser session, not a person.
+
+## Check the training set
+
+The volunteer check scores one person against the crowd, because on an ordinary
+patch the crowd is the only reference there is. **Training subjects** are the
+exception: their answer was decided before anybody saw them. Zooniverse salts
+them into the Yes/No queue, tells the volunteer there and then whether they got
+it right, and in this project's export there are 12,028 such answers on 633
+subjects by 749 volunteers.
+
+That makes them the only place where a volunteer can be marked rather than
+compared. This page does the marking, and answers three things:
+
+* **Is a volunteer reliable?** Their score against a known answer, owing nothing
+  to what anybody else said.
+* **Is a training subject sound?** A patch most people get wrong is likelier to
+  be labelled wrong itself than to have defeated three hundred people.
+* **Are volunteers learning?** Accuracy by how many training subjects they have
+  already seen — the thing a training set exists for, and the only measure of it
+  anywhere in the project.
+
+Point it at a **project export**, or at the export of a set the training
+subjects are in. A per-transect export will have none: the training subjects
+live in their own set (138298), and the per-set exports of the transect sets
+contain nothing with feedback metadata at all.
+
+### The answer is "Yes" — but that is read, not assumed
+
+Each training subject carries its answer key in hidden metadata, which the
+export keeps:
+
+```
+'#training_subject':          'true'
+'#feedback_1_id':             '1'
+'#feedback_1_answer':         '0'
+'#feedback_1_successMessage': 'You got it!'
+'#feedback_1_failureMessage': "Not quite... but don't give up!"
+```
+
+`#feedback_1_answer` is **an index into the task's answers, not the answer's
+words** — `'0'`, not `'Yes'`. Nothing in the export maps one to the other, so
+taking `0` to mean "Yes" would be a guess, and a guess in the wrong direction
+marks every volunteer wrong at once.
+
+So the mapping is read off the data instead. Zooniverse writes its own verdict
+into most classifications, and every answer it marked a success says what the
+text at that index is:
+
+```json
+{"id": "1", "answer": "0", "success": true, "strategy": "singleAnswerQuestion"}
+```
+
+On this export that recovers `task T0, rule 1, index 0 = "Yes"` — in the public
+Yes/No workflow and the expert one alike — from 8,824 classifications, with no
+contradiction anywhere in them:
+
+| Answer given | Marked a success | Marked a failure |
+| --- | --- | --- |
+| `Yes` | 7,361 | 0 |
+| `No / Not sure` | 0 | 1,463 |
+
+**So yes, the correct answer is "Yes".** Confirmed from the project's own
+classifications rather than from the configuration or the help pages.
+
+### A quarter of the answers carry no verdict
+
+3,173 of the 11,975 public Yes/No training answers have an empty `feedback`
+object. That is not a date range and not a workflow version — every one of them
+is version 2.1, spread across all four months. They are the classifications
+whose `source` and `classifier_version` are unset too: a different client, which
+recorded the answer but not the verdict. The volunteer was most likely never
+shown whether they were right.
+
+Those are scored with the key recovered above. Where a recorded verdict and the
+key both exist they agree on **all 8,824 rows**, so applying it to the remaining
+3,184 is reading the same rule, not substituting a different one.
+
+Where no verdict was ever recorded for a task, nothing is assumed. Those answers
+are left as *Not scored* and the summary says how many and in which workflow —
+on this export, the 20 answers given to training subjects that strayed into the
+Multiple Choice workflow, where a Yes/No answer key means nothing and the
+volunteer got no feedback either.
+
+### What comes out
+
+| Sheet | What it answers |
+| --- | --- |
+| Summary | The headline in sentences, the answer key and where it came from, and what the numbers cannot tell you |
+| Each volunteer | One row each: seen, answered, correct, accuracy — weakest first, among those with enough to judge |
+| Each training subject | One row each, the ones most people get wrong at the top, flagged for checking |
+| Are they learning | Accuracy by how many training subjects somebody had already seen |
+| Every answer | One row per answer, with the correct one beside it and where the verdict came from |
+| Wrong answers | Just those |
+
+The full table also goes out as a CSV beside the workbook.
+
+### Reading the two rates honestly
+
+**A rate under five answers is withheld, not printed.** One wrong out of two is
+50% and means nothing; 287 of the 741 volunteers with any scored answer are in
+that position. They are still listed, with the accuracy cell left blank — blank
+as a number, so the column still sorts.
+
+**The learning curve is part selection.** It rises, on this export, from 75% on
+somebody's first training subject to 86% by their twenty-sixth:
+
+| Training subject | Volunteers | Answers | Accuracy |
+| --- | --- | --- | --- |
+| 1st | 741 | 741 | 75% |
+| 2nd | 622 | 622 | 74% |
+| 3rd | 549 | 549 | 80% |
+| 4th–5th | 497 | 951 | 79% |
+| 6th–10th | 414 | 1,787 | 81% |
+| 11th–25th | 285 | 2,610 | 82% |
+| 26th or later | 81 | 4,748 | 86% |
+
+Read the headcount beside it. It falls from 741 to 81, because only the
+volunteers who kept going reach the later buckets, and they were likely the
+better ones to begin with. Some of the rise is teaching and some of it is who
+stayed, and these columns cannot separate the two.
+
+### The training subjects worth checking
+
+18 training subjects are answered the *other* way by more than half of at least
+ten people. The worst is answered "No / Not sure" by 14 of 18 — and the answer
+key says "Yes".
+
+A patch that most volunteers call wrong is more likely to be labelled wrong than
+to have defeated all of them, and a training subject with a wrong answer teaches
+the wrong lesson twice: it marks correct volunteers wrong, and it tells them so
+at the moment they are most likely to believe it. They sort to the top of **Each
+training subject** with the filename, so they can be looked at.
+
+Ranking on the share wrong alone would bury them: a subject one person got wrong
+once is also "100% wrong", and there are enough of those to fill the screen
+above the rows that matter. Suspect subjects sort first, and only then by how
+badly they went.
+
+### Naming the subject set is optional
+
+Training subjects are found by their **metadata**, not by their set — the export
+does not record set membership at all, and the metadata is the better test
+anyway: it keeps working when a training subject is linked to a second set, and
+it finds one that was never in the set you thought it was in.
+
+Ticking **Ask which training subjects nobody has been shown yet** adds the one
+thing the export cannot know. A training subject nobody has met has no
+classifications, so it leaves no rows, and from the file alone that is
+indistinguishable from a subject which is not in the set. Naming set 138298
+lists it from Zooniverse and says how many of its subjects have never been
+shown to anybody. It is the only part of this page that signs in, and it is off
+until asked for.
 
 ## Retire in Zooniverse
 
@@ -975,6 +1263,10 @@ Current script behavior uses a GUI form for inputs.
 - Optional workflow ID filter
 - Optional source image filter
 - Optional date range
+- Optional **Leave out volunteers** — comma-separated user names, dropped
+  before consensus is computed. See
+  [Leaving a volunteer out](#leaving-a-volunteer-out); the app's report page
+  is the friendlier way in.
 
 **Output files**
 

@@ -731,3 +731,82 @@ def test_the_queue_card_says_why_the_export_cannot_answer_it(app):
     text = " ".join(f.text.cget("text") for f in _folds(app.panels["report"]))
     assert "leaves no rows" in text
     assert "Only the subject set knows what is in it" in text
+
+
+def test_the_training_page_does_not_sign_in_unless_asked(app):
+    """Same rule as the report's queue check: reading an export stays local,
+    and the one thing that leaves the machine starts off."""
+    panel = app.panels["training"]
+    assert panel.set_var.get() is False
+    panel.collect()
+    assert app.cfg.training.check_set is False
+
+
+def test_asking_about_the_training_set_without_naming_it_is_refused(
+        app, tmp_path):
+    """A tick with an empty box would sign in and ask about nothing."""
+    panel = app.panels["training"]
+    csv = tmp_path / "training_export.csv"
+    csv.write_text("classification_id\n1\n", encoding="utf-8")
+    was = (panel.export_csv.get(), panel.output.get())
+    panel.export_csv.set(str(csv))
+    panel.output.set(str(tmp_path))
+    assert panel.validate() is None, "the page was not otherwise valid"
+
+    panel.set_var.set(True)
+    panel.set_ids.set("")
+    assert "subject set's ID" in (panel.validate() or "")
+    panel.set_ids.set("138298")
+    assert panel.validate() is None
+
+    panel.set_var.set(False)
+    panel.set_ids.set("")
+    panel.export_csv.set(was[0])
+    panel.output.set(was[1])
+
+
+def test_the_training_page_says_where_the_right_answer_comes_from(app):
+    """That the metadata gives an index rather than the answer's words, and
+    that the words are read back from the recorded verdicts, is the whole
+    reason to trust the scores. It belongs on the page."""
+    text = " ".join(f.text.cget("text") for f in _folds(app.panels["training"]))
+    assert "index" in text
+    assert "nothing is assumed" in text.lower()
+
+
+def test_both_pages_default_to_leaving_nobody_out(app):
+    """A field left over from a what-if run would quietly change the next
+    report's numbers, or the next set of labels."""
+    for key in ("report", "rejoin"):
+        panel = app.panels[key]
+        assert panel.exclude.get() == "", key
+        panel.collect()
+    assert app.cfg.report.exclude_users == ""
+    assert app.cfg.rejoin.exclude_users == ""
+
+
+def test_leaving_somebody_out_round_trips_through_the_settings(app):
+    for key, section in (("report", "report"), ("rejoin", "rejoin")):
+        panel = app.panels[key]
+        panel.exclude.set("clickbot")
+        panel.collect()
+        assert getattr(app.cfg, section).exclude_users == "clickbot"
+        panel.exclude.set("")
+        panel.collect()
+
+
+def test_the_rejoin_page_says_the_labels_are_a_comparison(app):
+    """It changes the label that travels to Toolbox and into the percent
+    cover, which is further than the report goes."""
+    text = " ".join(f.text.cget("text") for f in _folds(app.panels["rejoin"]))
+    assert "comparison" in text.lower()
+    assert "Nothing here reaches back" in text
+
+
+def test_the_report_page_says_it_is_not_a_correction(app):
+    """Somebody will read a without-them report as the true one. The page has
+    to say that Zooniverse counted those votes regardless."""
+    text = " ".join(f.text.cget("text") for f in _folds(app.panels["report"]))
+    assert "What this is not is a correction" in text
+    assert "retired subjects on them" in text
+    assert "75% threshold" in text

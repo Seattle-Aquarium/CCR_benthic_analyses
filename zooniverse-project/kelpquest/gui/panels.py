@@ -1685,6 +1685,31 @@ class RejoinPanel(StagePanel):
                       "for working out why a point resolved the way it did."
              ).grid(row=2, column=0, sticky="ew", pady=(8, 0))
 
+        c3 = self.card(
+            "Volunteers to leave out",
+            "Their votes are dropped before the rules see them. Normally "
+            "empty.")
+        self.exclude = Field(c3.body, "User names", width=360,
+                             hint_text="nobody", caption_width=150,
+                             validate=_check_user_list)
+        self.exclude.grid(row=0, column=0, sticky="ew")
+        hint(c3.body, "Every output carries their name in its filename — "
+                      "toolbox_import_without-<name>.csv — so a what-if run "
+                      "cannot land on top of the import you meant to keep."
+             ).grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.why(c3,
+                 "This changes final labels, which is further than the report "
+                 "goes. A point at 13 yes to 5 no is unresolved; take one "
+                 "'no' out and it settles, with a label that travels to "
+                 "Toolbox and into the percent cover.\n\n"
+                 "So the honest use is comparison: run it both ways and see "
+                 "which points moved. If one account's second-long clicks are "
+                 "deciding points, that is worth knowing before the labels "
+                 "are relied on.\n\n"
+                 "Zooniverse still counted those votes and retired subjects "
+                 "on them. Nothing here reaches back to change that.",
+                 "Why this is a comparison, not a fix")
+
     def _csv_changed(self, path: str) -> None:
         if not path:
             self.classifications.note("")
@@ -1713,6 +1738,7 @@ class RejoinPanel(StagePanel):
         self.use_yn_exp.set(r.use_yesno_expert)
         self.use_multi.set(r.use_multi)
         self.use_multi_exp.set(r.use_multi_expert)
+        self.exclude.set(r.exclude_users)
         self._show_rules()
         if not self.status.get("1.0", "end").strip():
             set_text(self.status,
@@ -1746,6 +1772,7 @@ class RejoinPanel(StagePanel):
         r.use_yesno_expert = bool(self.use_yn_exp.get())
         r.use_multi = bool(self.use_multi.get())
         r.use_multi_expert = bool(self.use_multi_exp.get())
+        r.exclude_users = self.exclude.get()
 
     def validate(self) -> str | None:
         if not rejoin.available():
@@ -1938,6 +1965,35 @@ class ReportPanel(StagePanel):
                             validate=lambda s: (True, "that still only"))
         self.stack(c4, self.workflow, self.source)
 
+        c6 = self.card(
+            "Volunteers to leave out",
+            "Their classifications are dropped before anything counts them — "
+            "the vote thresholds included. Normally empty.")
+        self.exclude = Field(c6.body, "User names", width=360,
+                             hint_text="nobody", caption_width=150,
+                             validate=_check_user_list)
+        self.exclude.grid(row=0, column=0, sticky="ew")
+        hint(c6.body, "Spelt as the export has it; capitals do not matter. "
+                      "Separate several with commas. The workbook is named "
+                      "after whoever was left out, so it cannot be taken for "
+                      "the real report a week later."
+             ).grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.why(c6,
+                 "One account answering in a second, always the same way, "
+                 "does not only add noise. On a patch retired at five votes "
+                 "it is a fifth of the crowd, and a patch sitting at 13 yes "
+                 "to 5 no is one vote under the 75% threshold — so it lands "
+                 "in the Toolbox pile, which is work for you.\n\n"
+                 "Leaving the account out and building the report again says "
+                 "how many patches that happened to. The two reports side by "
+                 "side are the answer; neither on its own is.\n\n"
+                 "What this is not is a correction. Zooniverse counted those "
+                 "votes and retired subjects on them, and has no idea they "
+                 "are being left out here. This is what the rest of the crowd "
+                 "would have decided — a second opinion to hold against the "
+                 "record, not a replacement for it.",
+                 "What leaving somebody out does, and does not, do")
+
         c5 = self.card(
             "Still queued on Zooniverse",
             "Optional, and the only part of this page that signs in.")
@@ -2047,6 +2103,7 @@ class ReportPanel(StagePanel):
         self.transect.set(r.transect_id or self.cfg.transect_id)
         self.queues_var.set(bool(r.check_queues))
         self.queue_sets.set(r.queue_set_ids)
+        self.exclude.set(r.exclude_users)
         tool = report.analyser_path()
         self.tool.configure(
             text=(f"Delegates to {tool.name} in scripts/."
@@ -2064,6 +2121,7 @@ class ReportPanel(StagePanel):
         r.transect_id = self.transect.get()
         r.check_queues = bool(self.queues_var.get())
         r.queue_set_ids = self.queue_sets.get()
+        r.exclude_users = self.exclude.get()
 
     def validate(self) -> str | None:
         if not report.available():
@@ -2262,6 +2320,157 @@ class VolunteerPanel(StagePanel):
                     "'List the volunteers in this export' shows the spelling.")
         if not self.output.get():
             return "Choose where the workbook should go."
+        return None
+
+
+# --------------------------------------------------------------------------
+#  Tool - Check the training set
+# --------------------------------------------------------------------------
+
+
+class TrainingPanel(StagePanel):
+    """How the volunteers are doing on the subjects whose answer we know.
+
+    The volunteer page scores one person against the crowd, which is the best
+    that can be done on an ordinary patch. On a training subject there is a
+    known answer, so this scores everybody against it \u2014 and the same rows
+    say which training subjects are themselves suspect, and whether people get
+    better the more of them they see.
+    """
+
+    key = "training"
+    subtitle = ("How everyone is doing on the training subjects \u2014 the "
+                "ones with a known answer in the Yes/No workflow.")
+    run_text = "Check the training set"
+
+    def build(self) -> None:
+        self.about(
+            "Six sheets: a plain-language summary; one row per volunteer with "
+            "their score; one row per training subject, the ones most people "
+            "get wrong first; accuracy by how many training subjects somebody "
+            "has already seen; every answer; and just the wrong ones.\n\n"
+            "Nothing here changes anything \u2014 it reads an export and "
+            "writes a workbook.",
+            "What is in the workbook")
+
+        c1 = self.card(
+            "The export to read",
+            "A project export, or the export of a set the training subjects "
+            "are in. A per-transect export will not have any: training "
+            "subjects live in their own set.")
+        self.export_csv = PathField(
+            c1.body, "Export CSV", kind="file",
+            title="Select the classifications export",
+            filetypes=(("CSV", "*.csv"), ("All files", "*.*")),
+            on_change=self._csv_changed)
+        self.export_csv.grid(row=0, column=0, sticky="ew")
+        self.output = PathField(c1.body, "Report folder", kind="folder",
+                                title="Where should the workbook go?")
+        self.output.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+
+        c2 = self.card(
+            "How the answers are judged",
+            "Against the answer the training subject was built with \u2014 "
+            "not against the other volunteers, as the volunteer page has to.")
+        self.why(c2,
+                 "Zooniverse marks a training answer right or wrong as it is "
+                 "given, and writes its own verdict into most "
+                 "classifications. Those are used as they stand: it is what "
+                 "the volunteer was actually shown.\n\n"
+                 "Rather more than a quarter of them carry no verdict \u2014 "
+                 "they came through a client that did not record one. For "
+                 "those the answer key is applied instead. The key itself is "
+                 "read off the classifications Zooniverse did mark, because "
+                 "the subject's metadata gives the correct answer as an index "
+                 "(\"0\") and nothing in the export says which answer the "
+                 "index means. Where a verdict and the key both exist they "
+                 "agree on every row.\n\n"
+                 "If no verdict was ever recorded for a task, nothing is "
+                 "assumed: those answers are left unscored and the summary "
+                 "says so. Guessing the key would mark every volunteer wrong "
+                 "at once.",
+                 "Where the right answer comes from")
+
+        c3 = self.card(
+            "The training subject set",
+            "Optional, and the only part of this page that signs in.")
+        self.set_var = ctk.BooleanVar(value=False)
+        self.set_box = checkbox(
+            c3.body, "Ask which training subjects nobody has been shown yet",
+            variable=self.set_var, command=self._set_toggled)
+        self.set_box.grid(row=0, column=0, sticky="w")
+        self.set_ids = Field(c3.body, "Subject set IDs", width=300,
+                             hint_text="e.g. 138298", caption_width=150,
+                             validate=_check_digits("set(s)"))
+        self.set_ids.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.why(c3,
+                 "The workbook does not need this. Training subjects are "
+                 "found by their own metadata \u2014 every one carries "
+                 "#training_subject \u2014 so they are picked out of the "
+                 "export wherever they happen to live, and a subject linked "
+                 "to a second set is still found.\n\n"
+                 "What the export cannot tell you is the other direction: a "
+                 "training subject nobody has met has no classifications, so "
+                 "it leaves no rows, and from the file alone it cannot be "
+                 "told apart from one that is not in the set at all. Naming "
+                 "the set answers that \u2014 how many of its subjects have "
+                 "never been shown.",
+                 "What naming the set adds")
+
+    def _set_toggled(self) -> None:
+        """The IDs field is useless without the tick, and vice versa."""
+        if self.set_var.get() and not self.set_ids.get():
+            self.set_ids.note("name at least one set", ok=False)
+        else:
+            self.set_ids.note("")
+
+    def _csv_changed(self, path: str) -> None:
+        if not path:
+            self.export_csv.note("")
+            return
+        p = Path(path)
+        if not p.is_file():
+            self.export_csv.note("no file at that path", ok=False)
+            return
+        self.export_csv.note(f"{p.stat().st_size / 1e6:.1f} MB", ok=True)
+        if not self.output.get():
+            self.output.set(p.parent.parent / "reports"
+                            if p.parent.name == "exports"
+                            else p.parent / "reports")
+
+    def load(self) -> None:
+        t = self.cfg.training
+        self.export_csv.set(t.export_csv or self.cfg.report.export_csv
+                            or self.cfg.rejoin.classifications_csv)
+        self.output.set(t.output_dir)
+        self.set_var.set(bool(t.check_set))
+        self.set_ids.set(t.subject_set_ids)
+        # Same reason the volunteer page does this: setting the path above
+        # fires the handler that fills the folder in, and the stored (empty)
+        # value is then written over it.
+        if not self.output.get() and self.export_csv.get():
+            self._csv_changed(self.export_csv.get())
+
+    def collect(self) -> None:
+        t = self.cfg.training
+        t.export_csv = self.export_csv.get()
+        t.output_dir = self.output.get()
+        t.check_set = bool(self.set_var.get())
+        t.subject_set_ids = self.set_ids.get().strip()
+
+    def validate(self) -> str | None:
+        if not report.available():
+            return (f"The analysis tool is missing: {report.analyser_path()}. "
+                    "This page borrows its workbook writer.")
+        if not self.export_csv.get():
+            return "Choose the classifications export CSV."
+        if not Path(self.export_csv.get()).is_file():
+            return f"There is no file at {self.export_csv.get()}."
+        if not self.output.get():
+            return "Choose where the workbook should go."
+        if self.set_var.get() and not self.set_ids.get().strip():
+            return ("Give the training subject set's ID, or untick "
+                    "'Ask which training subjects nobody has been shown yet'.")
         return None
 
 
@@ -2485,6 +2694,20 @@ def _check_int(ok_note: str):
     return check
 
 
+def _check_user_list(text: str) -> tuple[bool, str]:
+    """A comma-separated list of volunteer names, or nothing.
+
+    Nothing is the normal answer, so an empty box reads as the default rather
+    than as a field somebody forgot to fill in.
+    """
+    names = [n.strip() for n in text.replace(";", ",").split(",") if n.strip()]
+    if not names:
+        return False, "nobody, normally"
+    if len(names) > 1:
+        return True, f"{len(names)} volunteers left out"
+    return True, f"{names[0]} left out"
+
+
 def _check_digits(ok_note: str):
     def check(text: str) -> tuple[bool, str]:
         if not text.strip().isdigit():
@@ -2506,4 +2729,5 @@ def _check_float(text: str) -> tuple[bool, str]:
 #: In rail order: the seven stages, then the tools under them.
 PANELS = (StartPanel, TransectPanel, PatchPanel, MetadataPanel,
           UploadPanel, ExportPanel, RejoinPanel,
-          RescorePanel, ReportPanel, VolunteerPanel, RetirePanel)
+          RescorePanel, ReportPanel, VolunteerPanel, TrainingPanel,
+          RetirePanel)

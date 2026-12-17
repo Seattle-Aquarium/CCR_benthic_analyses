@@ -146,6 +146,11 @@ class RejoinSettings:
     use_yesno_expert: bool = True
     use_multi: bool = True
     use_multi_expert: bool = True
+    #: Volunteers whose votes the rules should not see. Free text, comma
+    #: separated. Empty for every normal run: leaving somebody out produces a
+    #: what-if label set, written to its own filenames, not a correction of
+    #: what Zooniverse decided.
+    exclude_users: str = ""
 
 
 @dataclass
@@ -169,6 +174,11 @@ class ReportSettings:
     #: The sets to ask about -- the review sets, normally, not the
     #: transect's own.
     queue_set_ids: str = ""
+    #: Volunteers to leave out of the counts, and out of consensus. Free
+    #: text, comma separated. Empty for a normal report: this answers "what
+    #: would we have without this account?", which is a different document
+    #: and gets its own filename.
+    exclude_users: str = ""
 
 
 @dataclass
@@ -183,6 +193,27 @@ class VolunteerSettings:
     output_dir: str = ""
     #: The Zooniverse user name, exactly as it appears in the export.
     user_name: str = ""
+
+
+@dataclass
+class TrainingSettings:
+    """How the volunteers are doing on the subjects with a known answer.
+
+    Like the volunteer check, a tool rather than a stage: it reads an export
+    and writes a workbook. Training subjects are found by their own metadata,
+    so no set has to be named for it to work.
+    """
+
+    export_csv: str = ""
+    output_dir: str = ""
+    #: Optionally ask Zooniverse which subjects are in the training set, to
+    #: find the ones nobody has been shown yet. Off by default, and the only
+    #: part of this that goes to the network.
+    check_set: bool = False
+    #: The training subject set. 138298 is this project's; it is only used
+    #: for that cross-check, never to decide what counts as a training
+    #: subject.
+    subject_set_ids: str = "138298"
 
 
 @dataclass
@@ -232,6 +263,7 @@ class AppConfig:
     report: ReportSettings = field(default_factory=ReportSettings)
     rejoin: RejoinSettings = field(default_factory=RejoinSettings)
     volunteer: VolunteerSettings = field(default_factory=VolunteerSettings)
+    training: TrainingSettings = field(default_factory=TrainingSettings)
     retire: RetireSettings = field(default_factory=RetireSettings)
 
     theme: str = "dark"
@@ -278,6 +310,7 @@ _NESTED = {
     "report": ReportSettings,
     "rejoin": RejoinSettings,
     "volunteer": VolunteerSettings,
+    "training": TrainingSettings,
     "retire": RetireSettings,
 }
 

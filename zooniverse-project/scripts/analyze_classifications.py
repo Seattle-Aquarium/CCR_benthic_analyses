@@ -297,9 +297,16 @@ def get_args_via_gui():
     ttk.Label(root, text="Comma-separated for multiple, e.g. T01, T02, T03",
               foreground="grey").grid(row=8, column=2, sticky="w")
 
+    ttk.Label(root, text="Leave out volunteers (optional):").grid(
+        row=9, column=0, sticky="e", **pad)
+    exclude_users_var = tk.StringVar()
+    ttk.Entry(root, textvariable=exclude_users_var, width=55).grid(row=9, column=1, **pad)
+    ttk.Label(root, text="Comma-separated user names; dropped before consensus",
+              foreground="grey").grid(row=9, column=2, sticky="w")
+
     # Date range filter
     date_frame = ttk.Frame(root)
-    date_frame.grid(row=9, column=0, columnspan=3, sticky="w", padx=10, pady=2)
+    date_frame.grid(row=10, column=0, columnspan=3, sticky="w", padx=10, pady=2)
     ttk.Label(date_frame, text="Classification date (optional):").grid(
         row=0, column=0, sticky="e", padx=(0, 6))
     date_from_var = tk.StringVar()
@@ -315,14 +322,14 @@ def get_args_via_gui():
         root,
         text="Open report when done",
         variable=open_report_var,
-    ).grid(row=10, column=0, columnspan=3, sticky="w", padx=18, pady=4)
+    ).grid(row=11, column=0, columnspan=3, sticky="w", padx=18, pady=4)
 
     ttk.Separator(root, orient="horizontal").grid(
-        row=11, column=0, columnspan=3, sticky="ew", padx=10, pady=6
+        row=12, column=0, columnspan=3, sticky="ew", padx=10, pady=6
     )
 
     btn_frame = ttk.Frame(root)
-    btn_frame.grid(row=12, column=0, columnspan=3, pady=(0, 14))
+    btn_frame.grid(row=13, column=0, columnspan=3, pady=(0, 14))
 
     def on_run():
         export_csv = export_csv_var.get().strip()
@@ -332,6 +339,7 @@ def get_args_via_gui():
         transect_id  = transect_id_var.get().strip()
         date_from    = date_from_var.get().strip()
         date_to      = date_to_var.get().strip()
+        exclude_users = exclude_users_var.get().strip()
 
         if not export_csv:
             messagebox.showerror("Missing input", "Please select an export CSV file.")
@@ -359,6 +367,7 @@ def get_args_via_gui():
         result["transect_id"]  = transect_id or None
         result["date_from"]    = date_from or None
         result["date_to"]      = date_to or None
+        result["exclude_users"] = exclude_users or None
         result["open_report"]  = open_report_var.get()
         result["submitted"] = True
         root.destroy()
@@ -383,6 +392,7 @@ def get_args_via_gui():
         transect_id=result["transect_id"],
         date_from=result["date_from"],
         date_to=result["date_to"],
+        exclude_users=result.get("exclude_users"),
         open_report=result["open_report"],
     )
 
@@ -758,6 +768,64 @@ def compute_consensus(flat: pd.DataFrame) -> pd.DataFrame:
 
 
 # ============================================================
+# LEAVING A VOLUNTEER'S VOTES OUT
+# ============================================================
+#: Commas, semicolons, tabs and newlines all separate, so a column of names
+#: pasted straight out of the User Summary sheet works without tidying.
+USER_LIST_RE = re.compile(r"[,;\n\r\t]+")
+
+
+def parse_user_list(text) -> list[str]:
+    """Split a free-text list of Zooniverse user names.
+
+    Duplicates and differences of case collapse, because a name typed by hand
+    rarely matches the export's spelling exactly and excluding somebody twice
+    should not read as two people.
+    """
+    if text is None:
+        return []
+    if isinstance(text, (list, tuple, set)):
+        chunks = [str(t) for t in text]
+    else:
+        chunks = USER_LIST_RE.split(str(text))
+    out: list[str] = []
+    seen: set[str] = set()
+    for chunk in chunks:
+        name = chunk.strip().strip('"').strip("'").strip()
+        key = name.lower()
+        if name and key not in seen:
+            seen.add(key)
+            out.append(name)
+    return out
+
+
+def drop_users(raw: pd.DataFrame, names) -> tuple[pd.DataFrame, int, list[str]]:
+    """Take named volunteers' classifications out of the raw export.
+
+    Done here, before anything is parsed and well before `compute_consensus`,
+    because the whole point of leaving somebody out is to ask what the crowd
+    would have decided without them. Dropping their rows from the finished
+    table instead would hide their answers while every Verified / Needs
+    Toolbox Review verdict still rested on the votes they cast.
+
+    Returns the frame, how many rows went, and any names that matched nothing
+    -- a misspelt name otherwise looks exactly like a clean run.
+    """
+    pairs = [(str(n), str(n).strip().lower())
+             for n in parse_user_list(names)]
+    if not pairs or "user_name" not in raw.columns:
+        return raw, 0, [n for n, _ in pairs]
+    norm = raw["user_name"].fillna("").astype(str).str.strip().str.lower()
+    present = set(norm.unique())
+    missing = [n for n, key in pairs if key not in present]
+    hit = norm.isin({key for _, key in pairs})
+    dropped = int(hit.sum())
+    if not dropped:
+        return raw, 0, missing
+    return raw.loc[~hit].copy(), dropped, missing
+
+
+# ============================================================
 # LOAD & FLATTEN
 # ============================================================
 def load_and_flatten(csv_path: str,
@@ -765,14 +833,35 @@ def load_and_flatten(csv_path: str,
                      source_image_filter: str | None,
                      transect_id_filter: str | None = None,
                      date_from: str | None = None,
-                     date_to: str | None = None) -> pd.DataFrame:
+                     date_to: str | None = None,
+                     exclude_users=None) -> pd.DataFrame:
     """
     Load the raw export CSV and join all parsed columns into a single flat table.
     Applies --workflow-id and --source-image filters if provided.
+
+    `exclude_users` drops those volunteers' classifications before consensus is
+    computed, so every verdict in the result is the one the rest of the crowd
+    reached on its own. What it dropped is recorded on `flat.attrs`.
     """
     log.info(f"Loading {csv_path}…")
     raw = pd.read_csv(csv_path, low_memory=False)
     log.info(f"Loaded {len(raw):,} rows, {len(raw.columns)} columns")
+
+    # Before everything else, so no count anywhere downstream has seen them.
+    excluded_names = parse_user_list(exclude_users)
+    raw, excluded_rows, excluded_missing = drop_users(raw, excluded_names)
+    if excluded_names:
+        log.info(f"Left out {excluded_rows:,} classification(s) by "
+                 f"{len(excluded_names)} volunteer(s): "
+                 f"{', '.join(excluded_names)}")
+        if excluded_missing:
+            log.warning("No classifications by: "
+                        f"{', '.join(excluded_missing)} — check the spelling "
+                        "against the export.")
+        if raw.empty:
+            log.error("Every row in the export belongs to an excluded "
+                      "volunteer; nothing is left to report on.")
+            sys.exit(1)
 
     # Workflow filter
     if workflow_id is not None:
@@ -844,6 +933,13 @@ def load_and_flatten(csv_path: str,
 
     log.info(f"Flat table: {len(flat):,} rows, {len(flat.columns)} columns")
 
+    if excluded_names:
+        log.warning(
+            f"{excluded_rows:,} classification(s) are being left out. Every "
+            "consensus verdict below is what the rest of the crowd reached "
+            "without them, which is not what Zooniverse itself recorded or "
+            "retired on.")
+
     if workflow_id is not None or date_from is not None or date_to is not None:
         log.warning("Workflow/date filters are active — the Verified / Needs Toolbox "
                     "Review status below is computed only from the votes present in "
@@ -859,6 +955,13 @@ def load_and_flatten(csv_path: str,
                    "zooniverse_active", "zooniverse_retired_everywhere"]],
         on="subject_ids", how="left")
 
+    # Set on the frame handed back, not on an intermediate one: pandas does
+    # not carry `attrs` through concat or merge.
+    flat.attrs["excluded_users"] = {
+        "names": list(excluded_names),
+        "rows": int(excluded_rows),
+        "missing": list(excluded_missing),
+    }
     return flat
 
 
@@ -912,6 +1015,77 @@ def export_coverage_warnings(flat: pd.DataFrame) -> list[str]:
     return out
 
 
+def stage_of(flat: pd.DataFrame) -> pd.Series:
+    """The stage label for every row, mapped once per workflow, not per row."""
+    names = (flat.drop_duplicates("workflow_id")
+                 .set_index("workflow_id")["workflow_name"].to_dict()
+             if "workflow_name" in flat.columns else {})
+    label_for = {wid: stage_label(wid, names.get(wid, ""))
+                 for wid in flat["workflow_id"].unique()}
+    return flat["workflow_id"].map(label_for)
+
+
+def per_stage_votes(flat: pd.DataFrame) -> pd.DataFrame:
+    """Votes, winning answer and agreement for each (subject, stage).
+
+    The same arithmetic the consensus uses, but kept split by stage instead of
+    folded into one verdict -- which is the question somebody deciding a final
+    label actually has: not "what did Zooniverse conclude" but "where was this
+    classified, and what did each stage say".
+
+    Pooled by stage rather than by raw workflow id, because a stage can have
+    two ids -- an old workflow and its replacement ask the same question of the
+    same subject, and the thresholds already pool them. A workflow in none of
+    the known groups keeps its own name and is reported on its own.
+
+    ``agreement`` is the winning answer's share of that stage's votes, 0-1, on
+    the votes that carried an answer: a blank annotation is not a vote for
+    anything and would only dilute the fraction.
+    """
+    index = ["subject_ids", "stage"]
+    cols = ["n", "top_label", "agreement", "tied"]
+    if flat.empty or "answer" not in flat.columns:
+        return pd.DataFrame(columns=index + cols).set_index(index)
+
+    g = flat.assign(stage=stage_of(flat))
+    g = g[g["answer"].astype(str).str.len() > 0]
+    if g.empty:
+        return pd.DataFrame(columns=index + cols).set_index(index)
+
+    counts = (g.groupby(index + ["answer"]).size().reset_index(name="top_count")
+               .sort_values(index + ["top_count", "answer"],
+                            ascending=[True, True, False, True]))
+    top = (counts.drop_duplicates(index, keep="first")
+                 .set_index(index)
+                 .rename(columns={"answer": "top_label"}))
+    top = top.join(g.groupby(index).size().rename("n"))
+    top["agreement"] = top["top_count"] / top["n"]
+
+    # Did the winning answer actually win? Two experts voting one each leaves
+    # a "top answer" picked by the alphabet, and a reader comparing that cell
+    # against the crowd's would see a disagreement that is really a tie.
+    counts["_is_top"] = counts["top_count"].eq(
+        counts.groupby(index)["top_count"].transform("max"))
+    top["tied"] = (counts.groupby(index)["_is_top"].sum() > 1).reindex(
+        top.index, fill_value=False)
+    return top[cols]
+
+
+def _journey(stages: list) -> str:
+    """One readable line saying where a subject went and what each stage said.
+
+    The columns beside this are for sorting and filtering; this is for reading
+    a single subject's history without tracking twelve cells across a screen.
+    """
+    parts = []
+    for label, n, top, agreement, tied, retired in stages:
+        where = "retired" if retired else "active"
+        tie = ", tied" if tied else ""
+        parts.append(f'{label}: {n:,} vote(s), {agreement:.0%} "{top}"{tie} '
+                     f'({where})')
+    return "  \u2192  ".join(parts) or "\u2014"
+
+
 def build_overview(flat: pd.DataFrame, filters: dict) -> pd.DataFrame:
     wf_list = (flat[["workflow_id", "workflow_name"]]
                .drop_duplicates()
@@ -961,8 +1135,21 @@ def build_overview(flat: pd.DataFrame, filters: dict) -> pd.DataFrame:
         ("— filter: workflow_id",       str(filters.get("workflow_id") or "all")),
         ("— filter: source_image",      str(filters.get("source_image") or "all")),
         ("— filter: transect_id",       str(filters.get("transect_id") or "all")),
+        ("— left out: volunteers",      ", ".join(parse_user_list(
+                                            filters.get("exclude_users"))) or "nobody"),
         ("Report generated",            datetime.now().strftime("%Y-%m-%d %H:%M")),
     ]
+    # Whose votes are missing belongs with the numbers, not in a log nobody
+    # keeps: a reader cannot tell a crowd verdict from a crowd-minus-one
+    # verdict by looking at it.
+    left_out = (flat.attrs or {}).get("excluded_users") or {}
+    if left_out.get("names"):
+        rows = [("⚠  Votes left out",
+                 f"{left_out.get('rows', 0):,} classification(s) by "
+                 f"{', '.join(left_out['names'])} were dropped before any of "
+                 "this was counted. Every consensus verdict here is what the "
+                 "rest of the crowd reached without them — not what "
+                 "Zooniverse recorded or retired on.")] + rows
     # Above the numbers, not below them: a missing subject set changes what
     # nearly every row beneath this means, so it is no use as a footnote.
     rows = [("⚠  Check the export", w)
@@ -1014,6 +1201,30 @@ def build_subject_summary(flat: pd.DataFrame) -> pd.DataFrame:
                                   produce one automatically — bring this
                                   subject into Toolbox for a human decision.
 
+    Each stage then gets three columns of its own -- votes, agreement (0-1)
+    and the winning answer as text -- so the question a final-label decision
+    actually turns on is answerable from the row: not "what did Zooniverse
+    conclude" but "where was this classified, and what did each stage say".
+    They are blank, not zero, for a stage the subject never reached.
+
+    Where a stage's votes are split evenly the winning answer is settled by
+    the alphabet, so "Top Answer" there is not a verdict. Those rows are the
+    ones with agreement at or below 0.5 -- filter on that before reading two
+    stages' answers as a disagreement, because two experts voting one each is
+    a tie, not an expert overruling the crowd. The path marks them "tied".
+
+    "Path Through The Workflows" is the same facts as one readable line, in
+    the order they happened, with each stage's retirement in brackets:
+
+        Yes/No public: 10 vote(s), 70% "No / Not sure" (retired)
+          -> Multi-choice public: 9 vote(s), 44% "Red algae - Leafy" (active)
+
+    Twelve cells are for sorting and filtering; one line is for reading a
+    subject's history without tracking them across a screen. The columns stay
+    in a fixed order so two subjects' rows line up; the path is ordered by
+    when each stage first saw the subject, because that is the movement being
+    asked about and there is no single order every subject follows.
+
     "Retired In" and "Still Active In" name the workflows, because retirement
     is per workflow and so "retired" on its own is not a fact about a subject
     at all. A subject can be retired in Yes/No public and still active in
@@ -1031,9 +1242,83 @@ def build_subject_summary(flat: pd.DataFrame) -> pd.DataFrame:
     seen (Zooniverse is done with it, but the threshold was never reached) —
     those are the two ends of the same axis.
     """
+    # Worked out once over the whole frame rather than per subject: the same
+    # groupby inside a loop over 29,000 subjects is the difference between a
+    # second and several minutes.
+    votes = per_stage_votes(flat)
+    vote_map: dict = {}
+    for row in votes.reset_index().itertuples(index=False):
+        vote_map.setdefault(row.subject_ids, {})[row.stage] = (
+            int(row.n), str(row.top_label), float(row.agreement),
+            bool(row.tied))
+
+    retired_by_stage = (
+        pd.DataFrame({
+            "subject_ids": flat["subject_ids"].values,
+            "stage": stage_of(flat).values,
+            "is_retired": flat["is_retired"].fillna(False).astype(bool).values,
+        }).groupby(["subject_ids", "stage"])["is_retired"].max())
+    retired_map: dict = {}
+    for (sid, stage), value in retired_by_stage.items():
+        retired_map.setdefault(sid, {})[stage] = bool(value)
+
+    # When each stage first saw this subject. The path is ordered by this
+    # rather than by the canonical stage order, because there is no single
+    # true order: a subject denied in Yes/No goes to Multi-choice, one that
+    # stalled goes to expert review, and some go to both. The dates say what
+    # actually happened to this subject, which is the question being asked.
+    first_seen: dict = {}
+    if "created_at" in flat.columns:
+        seen_at = (pd.DataFrame({
+            "subject_ids": flat["subject_ids"].values,
+            "stage": stage_of(flat).values,
+            "created_at": pd.to_datetime(flat["created_at"],
+                                         errors="coerce").values,
+        }).groupby(["subject_ids", "stage"])["created_at"].min())
+        for (sid, stage), value in seen_at.items():
+            if pd.notna(value):
+                first_seen.setdefault(sid, {})[stage] = value
+
+    known_stages = [label for _ids, label in STAGE_LABELS]
+
     rows = []
     for subj_id, g in flat.groupby("subject_ids"):
         r = g.iloc[0]
+        seen = vote_map.get(subj_id, {})
+        rets = retired_map.get(subj_id, {})
+
+        # Three columns per stage, so a stage can be sorted and filtered on.
+        # Left empty rather than zeroed where the subject never reached that
+        # stage: 0% agreement and "no agreement measured" are different
+        # claims, and a filter for "agreement below 0.5" should not collect
+        # every subject that was never asked.
+        per_stage: dict = {}
+        for label in known_stages:
+            # float("nan") rather than None so the column stays numeric even
+            # when no subject in the report reached that stage -- Excel shows
+            # both as blank, but only one of them still sorts and filters.
+            n, top, agreement, _tied = seen.get(
+                label, (0, "", float("nan"), False))
+            per_stage[f"{label} — Votes"] = n
+            per_stage[f"{label} — Agreement (0-1)"] = (
+                round(agreement, 3) if agreement == agreement else agreement)
+            per_stage[f"{label} — Top Answer"] = top
+
+        # Anything outside the four known stages still gets into the path, so
+        # a workflow nobody has told this script about is visible rather than
+        # silently missing from the history.
+        when = first_seen.get(subj_id, {})
+
+        def _at(label, _when=when):
+            """Dated stages first, in date order; undated ones after, in the
+            canonical order. Two-element keys whose first element differs are
+            never compared further, so a date and an int never meet."""
+            moment = _when.get(label)
+            return (0, moment) if moment is not None else (1, stage_order(label))
+
+        ordered = sorted(seen, key=_at)
+        journey = _journey([(label, *seen[label], rets.get(label, False))
+                            for label in ordered])
         # "any row retired" is just informational context for the reason/date
         # below — the authoritative retirement signal is zooniverse_retired_everywhere.
         retired_any = bool(g["is_retired"].any())
@@ -1052,6 +1337,8 @@ def build_subject_summary(flat: pd.DataFrame) -> pd.DataFrame:
             "Top Answer (most votes)":          top_answer,
             "Outcome":                          r["consensus_outcome"],
             "Outcome Detail":                   r["consensus_detail"],
+            **per_stage,
+            "Path Through The Workflows":       journey,
             "Retired In":                       retired_in,
             "Still Active In":                  active_in,
             "Retirement Reason":                r["retirement_reason"] if retired_any else "—",
@@ -1398,6 +1685,7 @@ def main():
         "transect_id":  args.transect_id,
         "date_from":    args.date_from,
         "date_to":      args.date_to,
+        "exclude_users": getattr(args, "exclude_users", None),
     }
 
     flat = load_and_flatten(
@@ -1407,6 +1695,7 @@ def main():
         transect_id_filter=args.transect_id,
         date_from=args.date_from,
         date_to=args.date_to,
+        exclude_users=getattr(args, "exclude_users", None),
     )
 
     log.info("Building summary sheets…")
