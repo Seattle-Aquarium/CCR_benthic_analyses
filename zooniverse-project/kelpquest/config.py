@@ -31,8 +31,14 @@ class SampleSettings:
     50 points an image on a 224 px patch, and a 224 px band around the edge of
     the frame that no point lands in -- one whole patch width, so the patch
     itself is always fully inside the image. The Zooniverse crop is wider than
-    that (3.5x the patch, so 392 px either side), and the handful of crops that
-    would overhang are slid back inside rather than clipped.
+    that (4.5x the patch, so 504 px either side of the point), and the crops
+    that would overhang are slid back inside rather than clipped.
+
+    The margin is deliberately narrower than half the crop. Widening it to
+    504 px would centre every crop, but it would also push every point into
+    the middle of the frame, and the edges of a photo are as much a part of
+    the transect as the middle. A slid crop still shows the point, outlined
+    and marked; a point never sampled shows nothing.
     """
 
     points_per_image: int = 50
@@ -49,9 +55,11 @@ class SampleSettings:
 class PatchSettings:
     """The crop that a volunteer actually sees."""
 
-    #: Crop side as a multiple of the patch size. 3.5 gives enough surrounding
-    #: context to judge what the point is sitting on.
-    scale: float = 3.5
+    #: Crop side as a multiple of the patch size. 4.5 -- a 1008 px crop
+    #: around a 224 px patch, so 392 px of surrounding photo on each side of
+    #: it. Wide enough to judge what the point is sitting on: a kelp blade
+    #: and the rock it is attached to rarely both fit in less.
+    scale: float = 4.5
     jpeg_quality: int = 100
     #: Classify inside the cutting pass. Both halves need the same decoded
     #: still and the finished JPEG carries the label, so doing them together

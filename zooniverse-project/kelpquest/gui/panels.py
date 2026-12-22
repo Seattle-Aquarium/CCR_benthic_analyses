@@ -31,7 +31,7 @@ from .. import (
     zooniverse,
 )
 from .. import pipeline
-from ..config import default_output_dir
+from ..config import PatchSettings, default_output_dir
 from . import theme as T
 from .widgets import (
     Disclosure,
@@ -659,8 +659,8 @@ class PatchPanel(StagePanel):
             return False, f"below {patch // 2} the patch itself runs off the edge"
         # The crop field is built after this one, so on the first pass the
         # scale comes from the config rather than a widget that does not exist.
-        scale = (self.scale.float_value(3.5) if hasattr(self, "scale")
-                 else self.cfg.patch.scale)
+        scale = (self.scale.float_value(PatchSettings.scale)
+                 if hasattr(self, "scale") else self.cfg.patch.scale)
         half = int(scale * patch / 2)
         if n < half:
             return True, (f"the patch clears the edge; crops within "
@@ -671,7 +671,7 @@ class PatchPanel(StagePanel):
         try:
             v = float(text)
         except ValueError:
-            return False, "a number like 3.5"
+            return False, f"a number like {PatchSettings.scale}"
         if v < 1:
             return False, "at least 1"
         return True, f"{int(round(v * self.patch_size.int_value(224)))} px crop"
@@ -706,7 +706,7 @@ class PatchPanel(StagePanel):
             self.plan.configure(text="No transect scanned yet.")
             return
         n = len(t.images) * self.points.int_value(50)
-        crop = int(round(self.scale.float_value(3.5)
+        crop = int(round(self.scale.float_value(PatchSettings.scale)
                          * self.patch_size.int_value(224)))
         self.plan.configure(text=f"{n:,} patches at {crop}×{crop} px "
                                  f"into {self.cfg.output_dir or '(not set)'}")

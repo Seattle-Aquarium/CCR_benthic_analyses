@@ -31,7 +31,7 @@ from kelpquest import (
     zooniverse,
 )
 from kelpquest.classify import Suggestion
-from kelpquest.config import AppConfig, SampleSettings
+from kelpquest.config import AppConfig, PatchSettings, SampleSettings
 
 #: The stills the fixtures build, one every 15 seconds.
 FIRST = datetime(2025, 1, 28, 11, 34, 11)
@@ -125,6 +125,51 @@ def test_the_default_margin_is_one_patch_width():
     wholly inside the frame."""
     s = SampleSettings()
     assert s.margin == s.patch_size == 224
+
+
+def test_the_default_crop_is_four_and_a_half_patches():
+    """1008 px around a 224 px patch, so 392 px of photo on each side of it.
+
+    Pinned because three places in the GUI used to carry their own copy of
+    this number as a parse fallback, and changing the default left them
+    behind.
+    """
+    p = PatchSettings()
+    assert p.scale == 4.5
+    assert int(round(p.scale * SampleSettings().patch_size)) == 1008
+
+
+def test_the_crop_is_wider_than_the_margin_so_some_are_slid_inward():
+    """A deliberate trade. The margin keeps the 224 px patch inside the frame;
+    the 1008 px crop is wider than that, so a point sampled near the edge
+    cannot be centred in its crop. It is slid back into frame rather than
+    clipped, which keeps every subject one size and keeps edge points in the
+    sample at all -- the edge of a photo is as much a part of the transect as
+    the middle.
+    """
+    scale = PatchSettings().scale
+    patch = margin = SampleSettings().patch_size
+    geom = patches.geometry(4606, 4030, margin, margin, patch, scale)
+
+    crop = int(round(patch * scale))
+    assert geom.right - geom.left == crop, "the crop was clipped, not slid"
+    assert geom.bottom - geom.top == crop
+    assert (geom.left, geom.top) >= (0, 0), "the crop runs off the frame"
+
+    # The point is off-centre, but inside the crop, and so is its outline.
+    assert (geom.cx, geom.cy) == (margin, margin)
+    assert (geom.cx, geom.cy) != (crop // 2, crop // 2)
+    assert 0 <= geom.rect_left < geom.rect_right <= crop
+    assert 0 <= geom.rect_top < geom.rect_bottom <= crop
+
+
+def test_a_point_in_the_middle_is_centred_in_its_crop():
+    """The other side of the same trade: only the edge points are shifted."""
+    scale = PatchSettings().scale
+    patch = SampleSettings().patch_size
+    geom = patches.geometry(4606, 4030, 2000, 2000, patch, scale)
+    crop = int(round(patch * scale))
+    assert (geom.cx, geom.cy) == (crop // 2, crop // 2)
 
 
 def test_points_respect_the_margin():

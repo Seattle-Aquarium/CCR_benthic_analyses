@@ -402,7 +402,7 @@ that writes anything.
 | Patch size | 224 px | what the classifier was trained on |
 | Edge margin | 224 px | one patch width, so the patch is always wholly inside the frame |
 | Seed | 42 | the same seed on the same transect gives the same points |
-| Crop scale | 3.5 | 784 px of context around a 224 px patch |
+| Crop scale | 4.5 | a 1008 px crop around a 224 px patch — 392 px of surrounding photo on each side |
 | Classify in the same pass | on | cutting and classifying both need the still decoded, so doing both encodes each patch once instead of twice |
 | Weights | — | `best.pt` from a run in `classification_model` |
 | Labelset | shared Dropbox copy | turns a short code into a long label |
@@ -1126,7 +1126,7 @@ Each output image is a larger crop centred on the annotation point with three ov
 | `--annotations-csv` | ✅ | — | Path to `annotation.csv` from CoralNet-Toolbox |
 | `--output-dir` | ✅ | — | Folder where patch images will be saved |
 | `--metadata-csv` | ✅ | — | Output path for `metadata.csv` |
-| `--scale` | | `3.5` | Crop size multiplier relative to Toolbox patch size |
+| `--scale` | | `4.5` | Crop size multiplier relative to Toolbox patch size |
 | `--jpeg-quality` | | `100` | JPEG output quality (1–100) |
 | `--dry-run` | | off | Validate inputs and count rows without writing files |
 
