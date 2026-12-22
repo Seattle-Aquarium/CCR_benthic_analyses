@@ -610,7 +610,7 @@ def run_metadata(ctx: Context, progress: Progress | None = None,
         tel = ctx.transect.telemetry if ctx.transect else None
         if tel is None:
             res.warnings.append(
-                "No telemetry, so no depth or position columns. Pick the UTC "
+                "No telemetry, so no depth or position columns. Pick the "
                 "transect CSV on the Transect page to add them.")
 
         if ctx.preview:

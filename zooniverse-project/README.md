@@ -14,7 +14,7 @@ zooniverse-project/
 ├── launch.py                           ← PyInstaller entry shim
 ├── kelpquest/                          ← the desktop app
 │   ├── discovery.py                    ← read a transect folder
-│   ├── telemetry.py                    ← the UTC transect CSV: identity + per-still depth
+│   ├── telemetry.py                    ← the transect CSV: identity + per-still depth
 │   ├── sampling.py                     ← scatter annotation points
 │   ├── patches.py                      ← cut and draw the patch images
 │   ├── classify.py                     ← run our YOLO classifier
@@ -58,12 +58,12 @@ moves the selection there, so paths are never retyped.
 ```
                    · Start here          what the app does, and the words it uses
 
-UTC transect CSV ──┐
+  transect CSV ────┐
                    ▼
 transect folder ─► 1 · Choose the transect    scan; identity from the telemetry
                    │
                    ▼
-                   2 · Cut and classify   50 points a still, 224 px patch, 784 px crop
+                   2 · Cut and classify   50 points a still, 224 px patch, 1008 px crop
                    │                      our YOLO model labels each one as it is cut
                    ▼
                    3 · Write the sheets   Toolbox sheet · metadata.csv · telemetry join
@@ -179,7 +179,7 @@ variations on the idea, so the tick means one thing wherever you meet it.
 
 ### Telemetry does the identity work
 
-Point the Transect page at the UTC transect CSV for the transect — "Find it for
+Point the Transect page at the transect CSV for the transect — "Find it for
 me" looks for it under the flight folder — and it supplies:
 
 | From the CSV | Used for |

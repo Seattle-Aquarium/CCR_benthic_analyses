@@ -1,18 +1,39 @@
 """
-The UTC transect CSV, as the source of truth for what a transect is.
+The transect CSV, as the source of truth for what a transect is.
 
-`CCR_ROV_survey_methods/UTC` writes one CSV per transect with a row per second:
+**MCAP to CSV** (`CCR_ROV_survey_methods/mcap_to_csv`, also the *Analyze
+transects* tab of ROV Flight Operations) writes one CSV per transect with a row
+per second. It used to be called UTC; that tool was retired in September 2026
+once BlueOS 1.5 began recording `.mcap` instead of `.tlog`, and only the ingest
+step changed -- the transect windows, the per-second averaging and the column
+names are the same, which is why this module reads both. MCAP to CSV also
+still reads the older `.tlog` recordings, so a 2024 dive can be reprocessed
+into exactly these columns -- its CLI takes them directly, while its file
+picker leads with `.mcap`. Do not put the old
+name back: "UTC" in a column name now means Coordinated Universal Time, which
+is a different thing entirely (see `Datetime_UTC` below).
 
-    Date, Time, Site_name, Transect_number, Transect_ID, Mode, Battery_*,
-    Latitude, Longitude, EKFlat, EKFlon, DVL*, Altitude, Depth, Depth_std,
-    Depth_Source, Heading, Velocity_mps, Width, Area_m2, Distance, NEDz, VFR_alt
+The columns, as MCAP to CSV writes them today:
 
-Two things follow from that, and both matter here.
+    Date, Time, Datetime_UTC, Site_name, Transect_number, Transect_ID,
+    Mode, Mode_num, Battery_*, Latitude, Longitude, EKFlat, EKFlon, DVL*,
+    GPS_*, Altitude, Depth, Depth_std, Depth_Source, Heading, Roll, Pitch,
+    Velocity_mps, Width, Area_m2, Distance, NEDz, VFR_alt, Relative_alt_m,
+    Water_temp_C, Pressure_abs_hPa, Lights_pct, Cam_tilt, Messages,
+    Survey_state
 
-**It already knows the transect's identity.** `Transect_ID` is exactly the
+`Date` and `Time` are **local** (US/Pacific); `Datetime_UTC` is the same
+instant in UTC, for joins that must not depend on daylight saving. We match on
+the local pair, because that is what a still's filename carries.
+
+Two things follow, and both matter here.
+
+**It may already know the transect's identity.** `Transect_ID` is exactly the
 `EBM_W25_T6` form we stamp on subjects, and `Site_name`, `Transect_number` and
 `Date` come with it. Read from the CSV, none of that is guessed from a folder
-name or typed in twice.
+name or typed in twice -- but only the newer files carry those four columns.
+A 2025 flight's CSV stops at the measurements, and `load` then leaves the
+identity blank for `discovery` to fill from the folder names.
 
 **It can be joined to the stills.** A still is named `YYYY_MM_DD_HH-MM-SS.jpg`
 and the telemetry ticks once a second, so an exact timestamp match gives every
@@ -32,13 +53,16 @@ from .logging_setup import get_logger
 
 log = get_logger("telemetry")
 
-#: `2025_01_28_11-34-11.jpg`, the name a UTC-processed still carries.
+#: `2025_01_28_11-34-11.jpg`, the name a processed still carries. Local
+#: time, matching the CSV's `Date`/`Time` -- not `Datetime_UTC`.
 _STILL_TS = re.compile(r"(\d{4})_(\d{2})_(\d{2})[_-](\d{2})-(\d{2})-(\d{2})")
 
 #: Trailing transect number on an id like `EBM_W25_T6`.
 _ID_TAIL = re.compile(r"_T\d+$", re.IGNORECASE)
 
-#: Where UTC puts them, relative to the flight folder. Tried in order.
+#: Where the extractor puts them, relative to the flight folder. Tried in
+#: order. It asks for a save location and writes `<save>/transects/`, which on
+#: our flights is `<flight>/logs/transects/`.
 _SEARCH_DIRS = (
     Path("logs") / "transects" / "transects",
     Path("logs") / "transects",
@@ -46,7 +70,7 @@ _SEARCH_DIRS = (
 )
 
 #: Telemetry column -> (published name, decimal places). A curated subset: the
-#: whole CSV is 31 columns, most of them about the vehicle rather than the
+#: whole CSV is 45 columns, most of them about the vehicle rather than the
 #: seafloor, and every one of them would land on every subject.
 #:
 #: The rounding is not cosmetic. The CSV carries full float repr -- a depth of
@@ -145,14 +169,20 @@ class Telemetry:
 
 
 def load(path: str | Path) -> Telemetry:
-    """Read a UTC transect CSV. Raises only if the file cannot be read."""
+    """Read a transect CSV. Raises only if the file cannot be read.
+
+    Deliberately tolerant about columns, because three generations of this
+    file are in circulation: 20 columns on flights up to late 2025, 31 in the
+    UTC era, and 45 from MCAP to CSV. Only `Time` is required, and the eight
+    columns published to Zooniverse are in all three.
+    """
     path = Path(path)
     tel = Telemetry(path=path)
     with path.open(newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
         if not reader.fieldnames or "Time" not in reader.fieldnames:
             raise ValueError(
-                f"{path.name} does not look like a UTC transect CSV — it has no "
+                f"{path.name} does not look like a transect CSV — it has no "
                 "Time column.")
         for row in reader:
             stamp = _row_timestamp(row)
@@ -201,7 +231,7 @@ def _row_timestamp(row: dict) -> datetime | None:
 def candidates(transect_folder: str | Path) -> list[Path]:
     """Transect CSVs anywhere up the tree from a transect folder.
 
-    UTC writes them under the *flight* folder, several levels above the stills
+    They are written under the *flight* folder, several levels above the stills
     (`2025_01_28_EBM/logs/transects/transects/EBM_W25_T6.csv` against
     `.../transects/T6_shallow/edited`), so this walks up rather than expecting
     a fixed relative path.

@@ -404,13 +404,14 @@ class TransectPanel(StagePanel):
                       "a second transect cannot overwrite this one's upload log."
              ).grid(row=2, column=0, sticky="ew", pady=(6, 0))
 
-        c2 = self.card("Telemetry", "The UTC transect CSV for this transect. It "
-                                    "carries the transect ID, site, date and a "
-                                    "row per second, so each still gets its "
-                                    "depth and position.")
+        c2 = self.card("Telemetry", "The transect CSV for this transect, from "
+                                    "MCAP to CSV. It carries a row per second, "
+                                    "so each still gets its depth and "
+                                    "position, and on a recent flight the "
+                                    "transect ID, site and date as well.")
         self.telemetry = PathField(
             c2.body, "Transect CSV", kind="file",
-            title="Select the UTC transect CSV",
+            title="Select the transect CSV",
             filetypes=(("CSV", "*.csv"), ("All files", "*.*")),
             on_change=self._telemetry_changed)
         self.telemetry.grid(row=0, column=0, sticky="ew")
@@ -478,9 +479,12 @@ class TransectPanel(StagePanel):
                 + "\n".join(p.name for p in options[:8])
                 + "\n\nPick one with Browse, or set the transect number first.")
         else:
-            self.app.warn("No UTC transect CSVs found near that folder. They "
+            self.app.warn("No transect CSVs found near that folder. They "
                           "normally live under the flight folder in "
-                          "logs/transects/transects.")
+                          "logs/transects. MCAP to CSV writes them wherever "
+                          "you point its save location, so they may be "
+                          "somewhere else entirely \u2014 pick one with "
+                          "Browse.")
 
     def _compose(self) -> None:
         """Show the composed transect id whenever either half changes.
