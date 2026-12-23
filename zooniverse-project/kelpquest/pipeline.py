@@ -27,6 +27,7 @@ from pathlib import Path
 from . import classify as classify_mod
 from . import discovery, metadata, patches, sampling, zooniverse
 from . import export as export_mod
+from . import percent_cover as cover_mod
 from . import rejoin as rejoin_mod
 from . import report as report_mod
 from . import retire as retire_mod
@@ -60,7 +61,8 @@ ORDER = ("transect", "patches", "metadata", "upload", "export", "rejoin")
 #: know how the project is going, over any transect or all of them, and it
 #: changes nothing. Counting it as a stage made a transect look unfinished
 #: until a workbook had been built for it.
-TOOLS = ("rescore", "report", "volunteer", "training", "retire")
+TOOLS = ("rescore", "report", "volunteer", "training", "retire",
+         "cover")
 
 #: Every page's name, in plain words rather than in the project's own
 #: vocabulary. "Rejoin to Toolbox" said what the code does; "Decide the final
@@ -80,6 +82,7 @@ TITLES = {
     "training": "Check the training set",
     "retire": "Retire in Zooniverse",
     "rescore": "Re-score the patches",
+    "cover": "Percent cover",
 }
 
 
@@ -484,7 +487,7 @@ def run_patches(ctx: Context, progress: Progress | None = None,
                 "Set them on the Classify page, or run that stage next.")
 
         steps = Steps(progress, sample=5, cut=95)
-        points = sampling.sample(t.images, cfg.sample,
+        points = sampling.sample(t.images, cfg.sample, cfg.patch.scale,
                                  steps.step("sample"), cancel)
         records = _records_for(points, cfg.patch.scale)
         res.counts["planned"] = len(records)
@@ -935,6 +938,68 @@ def run_retire(ctx: Context, progress: Progress | None = None,
     return _guard("retire", ctx.preview, work)
 
 
+def run_percent_cover(ctx: Context, progress: Progress | None = None,
+                      cancel: threading.Event | None = None) -> StageResult:
+    """Finalized annotations into percent cover per image, with telemetry."""
+
+    def work() -> StageResult:
+        res = StageResult()
+        cfg = ctx.cfg
+        if not cfg.cover.annotation_csvs:
+            raise ValueError(
+                "Choose the finalized Toolbox annotation CSV(s) — the export "
+                "taken after the Zooniverse answers were brought back in and "
+                "the remaining points were settled.")
+        if not cfg.cover.telemetry_csvs:
+            raise ValueError("Choose the transect telemetry CSV(s).")
+
+        out_dir = cfg.cover.output_dir or str(
+            Path(cfg.cover.annotation_csvs[0]).parent)
+        # Named after the annotations being converted, not after stage 1's
+        # transect id: this stage is often the only one run on a given
+        # transect, and inheriting that id would label the table with
+        # whichever transect the app happened to be pointed at last.
+        name = (cfg.cover.output_name or "").strip() or cover_mod.suggest_name(
+            cfg.cover.annotation_csvs, cfg.cover.telemetry_csvs,
+            cfg.transect_id)[0]
+        if not name.lower().endswith(".csv"):
+            name += ".csv"
+        target = Path(out_dir) / name
+
+        outcome = cover_mod.build(
+            cfg.cover.annotation_csvs, cfg.cover.telemetry_csvs, target,
+            exclude_labels=cfg.cover.exclude_labels,
+            labelset_path=cfg.cover.labelset or cfg.classify.labelset,
+            site_name=cfg.cover.site_name or cfg.site_name,
+            transect_prefix=(cfg.cover.transect_prefix
+                             or cfg.transect_id_prefix),
+            dry_run=ctx.preview, progress=progress, cancel=cancel)
+
+        res.counts = {"images": outcome.images, "points": outcome.points,
+                      "labels": len(outcome.labels)}
+        if outcome.filled:
+            res.counts["none here"] = len(outcome.filled)
+        if outcome.folded:
+            res.counts["folded"] = sum(outcome.folded.values())
+        if outcome.unmatched:
+            res.counts["no telemetry"] = outcome.unmatched
+        if outcome.review_points:
+            res.counts["needing review"] = outcome.review_points
+        res.cancelled = outcome.cancelled
+        res.lines.append(outcome.summary())
+        res.warnings.extend(outcome.warnings)
+        res.errors.extend(outcome.errors)
+        # The page shows which images are waiting; a count alone is not
+        # something anybody can act on.
+        res.advance["review_points"] = outcome.review_points
+        res.advance["review_images"] = outcome.review_images
+        res.outputs = [p for p in (outcome.output_csv, outcome.review_csv)
+                       if p]
+        return res
+
+    return _guard("cover", ctx.preview, work)
+
+
 #: Every stage, by key. The GUI dispatches through this, so adding a stage is
 #: one entry here and one panel.
 STAGES: dict[str, Callable[..., StageResult]] = {
@@ -952,6 +1017,7 @@ STAGES: dict[str, Callable[..., StageResult]] = {
     "volunteer": run_volunteer,
     "training": run_training,
     "retire": run_retire,
+    "cover": run_percent_cover,
 }
 
 

@@ -810,3 +810,38 @@ def test_the_report_page_says_it_is_not_a_correction(app):
     assert "What this is not is a correction" in text
     assert "retired subjects on them" in text
     assert "75% threshold" in text
+
+
+def test_the_cover_page_names_the_table_after_its_own_inputs(app, tmp_path):
+    """Not after the transect step, which is often pointed elsewhere."""
+    panel = app.panels["cover"]
+    app.cfg.transect_id_prefix, app.cfg.transect_number = "SOS_S25", "T1"
+    annotations = tmp_path / "FPR_S25_T1.csv"
+    annotations.write_text("Name,Label\n", encoding="utf-8")
+    panel.annotations.set([str(annotations)])
+    app.update()
+    assert panel.file_name.get() == "FPR_S25_T1_percent_cover_telemetry.csv"
+    assert "SOS_S25" not in panel.name_note.cget("text")
+
+
+def test_the_cover_page_keeps_a_name_you_typed(app, tmp_path):
+    panel = app.panels["cover"]
+    first = tmp_path / "FPR_S25_T1.csv"
+    first.write_text("Name,Label\n", encoding="utf-8")
+    panel.annotations.set([str(first)])
+    app.update()
+    panel.file_name.set("port_of_seattle_2025.csv")
+    second = tmp_path / "FPR_S25_T2.csv"
+    second.write_text("Name,Label\n", encoding="utf-8")
+    panel.annotations.set([str(second)])
+    app.update()
+    assert panel.file_name.get() == "port_of_seattle_2025.csv"
+    assert "would be" in panel.name_note.cget("text")
+
+
+def test_the_cover_page_note_follows_the_output_folder(app, tmp_path):
+    """The note said one folder while the box said another."""
+    panel = app.panels["cover"]
+    panel.output.set(str(tmp_path / "somewhere_else"))
+    app.update()
+    assert "somewhere_else" in panel.name_note.cget("text")

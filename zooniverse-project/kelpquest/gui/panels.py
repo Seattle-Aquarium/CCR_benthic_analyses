@@ -23,20 +23,23 @@ from .. import (
     export,
     labelset,
     metadata,
+    percent_cover,
     rejoin,
     report,
     retire,
+    sampling,
     telemetry,
     volunteers,
     zooniverse,
 )
 from .. import pipeline
-from ..config import PatchSettings, default_output_dir
+from ..config import DEFAULT_SCALE, default_output_dir
 from . import theme as T
 from .widgets import (
     Disclosure,
     Card,
     Field,
+    FileListField,
     PathField,
     button,
     checkbox,
@@ -663,19 +666,24 @@ class PatchPanel(StagePanel):
             return False, f"below {patch // 2} the patch itself runs off the edge"
         # The crop field is built after this one, so on the first pass the
         # scale comes from the config rather than a widget that does not exist.
-        scale = (self.scale.float_value(PatchSettings.scale)
-                 if hasattr(self, "scale") else self.cfg.patch.scale)
-        half = int(scale * patch / 2)
-        if n < half:
-            return True, (f"the patch clears the edge; crops within "
-                          f"{half - n} px of it are slid inward")
-        return True, "both the patch and the whole crop clear the edge"
+        scale = (self.scale.float_value(DEFAULT_SCALE) if hasattr(self, "scale")
+                 else self.cfg.patch.scale)
+        inset = sampling.safe_inset(patch, n, scale)
+        if inset > n:
+            # The crop is wider than the margin, so the crop is what actually
+            # keeps points off the edge. Said plainly, because otherwise the
+            # number typed here and the band actually cleared differ with no
+            # explanation anywhere on screen.
+            return True, (f"no point within {inset} px of the edge — the "
+                          f"{int(round(patch * scale))} px crop needs more "
+                          f"room than {n}")
+        return True, f"no point within {inset} px of the edge"
 
     def _check_scale(self, text: str) -> tuple[bool, str]:
         try:
             v = float(text)
         except ValueError:
-            return False, f"a number like {PatchSettings.scale}"
+            return False, "a number like 4.5"
         if v < 1:
             return False, "at least 1"
         return True, f"{int(round(v * self.patch_size.int_value(224)))} px crop"
@@ -710,7 +718,7 @@ class PatchPanel(StagePanel):
             self.plan.configure(text="No transect scanned yet.")
             return
         n = len(t.images) * self.points.int_value(50)
-        crop = int(round(self.scale.float_value(PatchSettings.scale)
+        crop = int(round(self.scale.float_value(DEFAULT_SCALE)
                          * self.patch_size.int_value(224)))
         self.plan.configure(text=f"{n:,} patches at {crop}×{crop} px "
                                  f"into {self.cfg.output_dir or '(not set)'}")
@@ -1368,10 +1376,9 @@ class ExportPanel(StagePanel):
         c3 = self.card(
             "Don't download what you already have",
             "The multiple-choice and expert sets are shared by the whole "
-            "project, so working through transects one at a time their "
-            "exports are the same file every time — and the big one takes "
-            "minutes for Zooniverse to build. Only the transect's own yes/no "
-            "set is new.")
+            "project — and the big one takes"
+            "minutes for Zooniverse to build."
+            "If the export is already in the folder, it can be reused.")
         self.reuse = ctk.BooleanVar(value=False)
         checkbox(c3.body, "Reuse exports already in the folder",
                  command=self._reuse_toggled, variable=self.reuse).grid(
@@ -1588,7 +1595,7 @@ class ExportPanel(StagePanel):
 
 
 # --------------------------------------------------------------------------
-#  7 - Rejoin
+#  8 - Rejoin
 # --------------------------------------------------------------------------
 
 
@@ -1904,7 +1911,7 @@ class RejoinPanel(StagePanel):
 
 
 # --------------------------------------------------------------------------
-#  8 - Report
+#  9 - Report
 # --------------------------------------------------------------------------
 
 
@@ -2730,8 +2737,278 @@ def _check_float(text: str) -> tuple[bool, str]:
     return True, "between subject saves"
 
 
+# --------------------------------------------------------------------------
+#  Tool - Percent cover
+# --------------------------------------------------------------------------
+
+
+class PercentCoverPanel(StagePanel):
+    key = "cover"
+    subtitle = ("One row per image: the share of its points on each label, "
+                "with the depth and position of that second.")
+    run_text = "Build percent cover"
+    check_text = "Check only — do not write the table"
+
+    def build(self) -> None:
+        c1 = self.card(
+            "Finalized Toolbox annotations",
+            "One row per point — the export taken from Toolbox once the "
+            "Toolbox import has been reviewed and the leftover points settled. "
+            "Several files can be concatenated before grouping, so a "
+            "whole site or field season can become one table.")
+        self.annotations = FileListField(
+            c1.body, "Annotation CSVs", title="Select Toolbox annotation CSVs",
+            on_change=self._inputs_changed)
+        self.annotations.grid(row=0, column=0, sticky="ew")
+
+        c2 = self.card(
+            "ROV telemetry",
+            "The per-transect CSVs from ROV Flight Operations, one row per "
+            "second. Matched to "
+            "each image by the YYYY_MM_DD_HH-MM-SS timestamp in its name, so "
+            "give every transect the annotations cover.")
+        self.telemetry = FileListField(
+            c2.body, "Telemetry CSVs", title="Select transect telemetry CSVs",
+            on_change=self._inputs_changed)
+        self.telemetry.grid(row=0, column=0, sticky="ew")
+        self.site_name = Field(c2.body, "Site name", width=240,
+                               caption_width=150,
+                               hint_text="Centennial Park")
+        self.site_name.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        self.transect_prefix = Field(c2.body, "Transect ID prefix", width=160,
+                                     caption_width=150, hint_text="CNL_S24",
+                                     validate=self._check_prefix)
+        self.transect_prefix.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        hint(c2.body, "Every row gets Site_name, "
+                      "Transect_number and Transect_ID. The number is read "
+                      "off each telemetry file's name; these two fill in the "
+                      "rest. Telemetry that already carries a column keeps "
+                      "its own values."
+             ).grid(row=3, column=0, sticky="ew", pady=(6, 0))
+
+        c25 = self.card(
+            "Which categories",
+            "The Toolbox labelset, so every category gets a column whether "
+            "or not this transect recorded any of it")
+        self.labelset = PathField(
+            c25.body, "Labelset JSON", kind="file",
+            title="Select the Toolbox labelset",
+            filetypes=(("JSON", "*.json"),), caption_width=150,
+            on_change=self._labelset_changed)
+        self.labelset.grid(row=0, column=0, sticky="ew")
+        hint(c25.body, "Leave it empty and the columns are whatever labels "
+                       "these annotations happen to use. Using a labelset is safer, because it is the same one the rules map to."
+             ).grid(row=1, column=0, sticky="ew", pady=(6, 0))
+
+        c3 = self.card(
+            "Still to clean",
+            "A point left on 'Review' is unfinished work — the rules could "
+            "not settle it and nobody has since. Counted as it stands, it "
+            "sits in the denominator and makes every real class on that "
+            "image read lower.")
+        self.review_box = textbox(c3.body, height=140)
+        self.review_box.grid(row=0, column=0, sticky="ew")
+        self.exclude_review = ctk.BooleanVar(value=False)
+        checkbox(c3.body, "Leave out 'Review' — share those images' "
+                          "remaining points over what is left",
+                 variable=self.exclude_review).grid(
+                     row=1, column=0, sticky="w", pady=(10, 0))
+        hint(c3.body, "The other way out is to label them in Toolbox and "
+                      "export again, which is why a run writes "
+                      f"{percent_cover.REVIEW_NAME} listing every one with "
+                      "its image, row and column."
+             ).grid(row=2, column=0, sticky="ew", pady=(6, 0))
+
+        c4 = self.card(
+            "Where it goes",
+            "The name is taken from the annotation files chosen above.")
+        self.output = PathField(
+            c4.body, "Output folder", kind="folder",
+            title="Where should the percent-cover table go?",
+            on_change=lambda *_a: self._inputs_changed())
+        self.output.grid(row=0, column=0, sticky="ew")
+        self.file_name = Field(c4.body, "File name", width=340,
+                          hint_text="…_percent_cover_telemetry.csv",
+                          on_change=self._name_edited)
+        self.file_name.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.name_note = hint(c4.body, "")
+        self.name_note.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        #: The last name we put there ourselves. Anything else is the user's,
+        #: and choosing another file must not quietly overwrite it.
+        self._suggested = ""
+
+        c5 = self.card("Result")
+        self.result = textbox(c5.body, height=170)
+        self.result.grid(row=0, column=0, sticky="ew")
+
+    def _inputs_changed(self) -> None:
+        if hasattr(self, "name_note"):
+            self._update_name()
+
+    def _check_prefix(self, text: str) -> tuple[bool, str]:
+        """Show the id this would build, from the first telemetry file."""
+        files = self.telemetry.get()
+        number, stem = (percent_cover.transect_of(files[0]) if files
+                        else ("", ""))
+        prefix = text.strip().rstrip("_")
+        if not prefix:
+            return False, (f"without one the id is the file name ({stem})"
+                           if stem else "without one the id is the file name")
+        if not number:
+            return True, "no T-number in that file name; the id is its stem"
+        return True, f"{prefix}_T{number}"
+
+    def _labelset_changed(self, path: str) -> None:
+        if not path:
+            self.labelset.note("columns will be whatever these annotations "
+                               "use")
+            return
+        try:
+            ls = labelset.Labelset.load(path)
+        except (OSError, ValueError) as exc:
+            self.labelset.note(str(exc)[:70], ok=False)
+            return
+        self.labelset.note(f"{len(ls)} categories, each one a column",
+                           ok=True)
+
+    def _name_edited(self) -> None:
+        """Typed over our suggestion, so stop suggesting."""
+        if hasattr(self, "name_note"):
+            self._update_name(keep=True)
+
+    def _update_name(self, keep: bool = False) -> None:
+        suggested, source = percent_cover.suggest_name(
+            self.annotations.get(), self.telemetry.get(), self.cfg.transect_id)
+        current = self.file_name.get()
+        # Refill only while the box still holds what we last put in it. Once
+        # it holds something else, it is the user's answer to the question.
+        if not keep and current in ("", self._suggested):
+            self.file_name.set(suggested)
+            self._suggested = suggested
+            current = suggested
+        where = self.output.get() or "the annotations' folder"
+        if current == suggested:
+            why = f" Named after {source}."
+        else:
+            why = f" Yours; the name from {source} would be {suggested}."
+        self.name_note.configure(text=f"Writes {current} into {where}.{why}")
+
+    def output_name(self) -> str:
+        name = self.file_name.get() or percent_cover.suggest_name(
+            self.annotations.get(), self.telemetry.get(),
+            self.cfg.transect_id)[0]
+        return name if name.lower().endswith(".csv") else name + ".csv"
+
+    def load(self) -> None:
+        c = self.cfg.cover
+        self.annotations.set(c.annotation_csvs)
+        # The telemetry the transect step already found is almost always right.
+        self.telemetry.set(c.telemetry_csvs or
+                           ([self.cfg.telemetry_csv] if self.cfg.telemetry_csv
+                            else []))
+        # The annotations' own folder before the transect step's output: that
+        # one belongs to whichever transect was patched last, which is the
+        # very transect this stage is most likely not about.
+        self.output.set(c.output_dir or
+                        (str(Path(c.annotation_csvs[0]).parent)
+                         if c.annotation_csvs else self.cfg.output_dir))
+        self.labelset.set(c.labelset or self.cfg.classify.labelset
+                          or str(labelset.find_default() or ""))
+        self.site_name.set(c.site_name or self.cfg.site_name)
+        self.transect_prefix.set(c.transect_prefix
+                                 or self.cfg.transect_id_prefix)
+        self.file_name.set(c.output_name)
+        # What we would have suggested for these same inputs. A saved name
+        # that matches is ours and may be refreshed; anything else was typed
+        # by somebody, and survives choosing a different file.
+        self._suggested = percent_cover.suggest_name(
+            c.annotation_csvs, c.telemetry_csvs, self.cfg.transect_id)[0]
+        self.exclude_review.set(percent_cover.REVIEW_LABEL in c.exclude_labels)
+        self._update_name()
+        if not self.review_box.get("1.0", "end").strip():
+            set_text(self.review_box,
+                     "Run a check to see whether any points are still "
+                     "waiting on a decision.")
+        if not self.result.get("1.0", "end").strip():
+            set_text(self.result,
+                     "Not run yet.\n\n"
+                     "Run this once Toolbox review is finished. A check "
+                     "reports the image and\npoint counts, how many images "
+                     "found a telemetry row, and how many points\nare still "
+                     "undecided — without writing anything.")
+
+    def refresh(self) -> None:
+        self._update_name()
+
+    def collect(self) -> None:
+        c = self.cfg.cover
+        c.annotation_csvs = self.annotations.get()
+        c.telemetry_csvs = self.telemetry.get()
+        c.labelset = self.labelset.get()
+        c.site_name = self.site_name.get()
+        c.transect_prefix = self.transect_prefix.get()
+        c.output_dir = self.output.get()
+        c.output_name = self.output_name()
+        c.exclude_labels = ([percent_cover.REVIEW_LABEL]
+                            if self.exclude_review.get() else [])
+
+    def validate(self) -> str | None:
+        if not percent_cover.available():
+            return (f"The percent-cover tool is missing: {percent_cover.TOOL}. "
+                    "It ships alongside this app in the scripts folder.")
+        if not self.annotations.get():
+            return "Choose at least one finalized Toolbox annotation CSV."
+        if not self.telemetry.get():
+            return "Choose at least one telemetry CSV."
+        for path in self.annotations.get() + self.telemetry.get():
+            if not Path(path).is_file():
+                return f"There is no file at {path}."
+        chosen = self.labelset.get()
+        if chosen and not Path(chosen).is_file():
+            return f"There is no labelset at {chosen}."
+        if not self.output.get():
+            return "Choose where the percent-cover table should go."
+        name = self.file_name.get()
+        if name and (Path(name).name != name):
+            return ("The file name cannot contain a folder — put the folder "
+                    "in the box above.")
+        return None
+
+    def confirm(self) -> str | None:
+        target = Path(self.output.get()) / self.output_name()
+        if target.is_file():
+            return f"{target.name} already exists. Overwrite it?"
+        return None
+
+    def on_result(self, result) -> None:
+        set_text(self.result, result.summary())
+        self._show_review(result)
+
+    def _show_review(self, result) -> None:
+        """Which images are still waiting, and what the two ways out are."""
+        images = result.advance.get("review_images") or {}
+        points = result.advance.get("review_points") or 0
+        if not points:
+            set_text(self.review_box,
+                     "Nothing is waiting — no point carries "
+                     f"'{percent_cover.REVIEW_LABEL}'.")
+            return
+        excluded = percent_cover.REVIEW_LABEL in self.cfg.cover.exclude_labels
+        lines = [f"{points:,} point(s) on {len(images):,} image(s) still "
+                 f"marked '{percent_cover.REVIEW_LABEL}':", ""]
+        for name, count in list(images.items())[:14]:
+            lines.append(f"  {name:<30} {count:>3} point(s)")
+        if len(images) > 14:
+            lines.append(f"  … and {len(images) - 14:,} more image(s)")
+        lines += ["", ("Left out of the cover, as ticked below."
+                       if excluded else
+                       "Counted as cover. Label them in Toolbox and export "
+                       "again, or tick the box below.")]
+        set_text(self.review_box, "\n".join(lines))
+
+
 #: In rail order: the seven stages, then the tools under them.
 PANELS = (StartPanel, TransectPanel, PatchPanel, MetadataPanel,
           UploadPanel, ExportPanel, RejoinPanel,
           RescorePanel, ReportPanel, VolunteerPanel, TrainingPanel,
-          RetirePanel)
+          RetirePanel, PercentCoverPanel)

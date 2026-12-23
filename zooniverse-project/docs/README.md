@@ -16,5 +16,6 @@ way.
 | [Check a volunteer](check-a-volunteer.md) | Scoring one person against the crowd, and how to read the rate honestly |
 | [Check the training set](training-set.md) | The known-answer subjects: scoring volunteers against a real answer key, and finding training subjects that are themselves wrong |
 | [Retire in Zooniverse](retire.md) | Taking settled patches out of the volunteer queue, in four modes |
+| [Percent cover](percent-cover.md) | The finished annotations as cover per image, joined to the telemetry — what the whole pipeline was for |
 | [The command-line scripts](command-line-scripts.md) | The original per-step scripts, their arguments and their outputs |
 | [Tracking spreadsheet](tracker.md) | What goes in `tracker.xlsx`, and the status values |

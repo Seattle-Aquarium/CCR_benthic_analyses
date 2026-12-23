@@ -59,6 +59,7 @@ transect folder ─► 1 · Choose the transect    scan; identity from the telem
                    · Check a volunteer      one person's answers vs. everyone else's
                    · Check the training set everyone's score on the known-answer patches
                    · Retire in Zooniverse   take settled patches out of the queue
+                   · Percent cover          the finished points as cover per image
 ```
 
 Every stage runs on its own, so a step can be redone without redoing the
@@ -103,7 +104,7 @@ nothing hands work to them and they hand work to nothing.
 |---|---|---|
 | Points per image | 50 | matches the finalized 2024–2025 transects |
 | Patch size | 224 px | what the classifier was trained on |
-| Edge margin | 224 px | one patch width, so the patch is always wholly inside the frame |
+| Edge margin | 224 px | no point lands within this of the frame edge — but see below: the crop usually needs more |
 | Seed | 42 | the same seed on the same transect gives the same points |
 | Crop scale | 4.5 | a 1008 px crop around a 224 px patch — 392 px of surrounding photo on each side |
 | Label the patches as they are cut | on | cutting and labelling both need the still decoded, so doing both encodes each patch once instead of twice |
@@ -156,6 +157,7 @@ actually does, and why it does it that way.
 | [Check a volunteer](docs/check-a-volunteer.md) | one person against the crowd |
 | [Check the training set](docs/training-set.md) | the known-answer subjects |
 | [Retire in Zooniverse](docs/retire.md) | taking settled patches out of the queue |
+| [Percent cover](docs/percent-cover.md) | the finished points as cover per image, with telemetry |
 | [The command-line scripts](docs/command-line-scripts.md) | the original per-step tools |
 | [Tracking spreadsheet](docs/tracker.md) | `tracker.xlsx` |
 
@@ -183,9 +185,11 @@ zooniverse-project/
 │   ├── volunteers.py          ← check one volunteer against the rest
 │   ├── training.py            ← how everyone does on the known-answer subjects
 │   ├── retire.py              ← retire settled subjects on Zooniverse
+│   ├── percent_cover.py       ← the finished points as cover per image
 │   ├── pipeline.py            ← the stages, the tools, and their contract
 │   └── gui/                   ← window, stage rail and panels
 ├── scripts/                   ← the original command-line tools
 ├── tests/
 └── exports/                   ← downloaded classification CSVs (git-ignored)
 ```
+

@@ -316,6 +316,15 @@ class App(ctk.CTk):
         """Yes/no for a panel's own button, outside the footer's Run flow."""
         return bool(messagebox.askyesno(APP_NAME, question))
 
+    def refresh_footer(self) -> None:
+        """Re-read the current panel's run_text onto the button.
+
+        For a page whose Run does one of two opposite things -- retire, or
+        put back -- the button has to say which, and the panel is the only
+        thing that knows.
+        """
+        self._check_toggled()
+
     def log_lines(self, text: str, warn: bool = False) -> None:
         """Put something in the log pane from a panel's own button.
 

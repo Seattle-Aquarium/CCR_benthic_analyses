@@ -14,6 +14,11 @@ import os
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+#: Crop side as a multiple of the patch size, for the subject images sent to
+#: Zooniverse. Named because the GUI needs the same default when a field is
+#: empty, and three copies of a literal drift apart.
+DEFAULT_SCALE = 4.5
+
 #: Settings live beside the project, in the same dotfile style the classifier
 #: and the older scripts already use.
 CONFIG_PATH = Path(__file__).resolve().parent.parent / ".kelpquest_config.json"
@@ -29,16 +34,11 @@ class SampleSettings:
     """How annotation points are scattered over each source image.
 
     50 points an image on a 224 px patch, and a 224 px band around the edge of
-    the frame that no point lands in -- one whole patch width, so the patch
-    itself is always fully inside the image. The Zooniverse crop is wider than
-    that (4.5x the patch, so 504 px either side of the point), and the crops
-    that would overhang are slid back inside rather than clipped.
-
-    The margin is deliberately narrower than half the crop. Widening it to
-    504 px would centre every crop, but it would also push every point into
-    the middle of the frame, and the edges of a photo are as much a part of
-    the transect as the middle. A slid crop still shows the point, outlined
-    and marked; a point never sampled shows nothing.
+    the frame that no point lands in -- one whole patch width. The Zooniverse
+    crop is wider than that band, and it has to fit inside the frame whole or
+    the point stops being in the middle of it, so the band is widened to half
+    a crop where that is larger. See `sampling.safe_inset`, which is where
+    that is worked out -- before any point is drawn, not after.
     """
 
     points_per_image: int = 50
@@ -55,11 +55,12 @@ class SampleSettings:
 class PatchSettings:
     """The crop that a volunteer actually sees."""
 
-    #: Crop side as a multiple of the patch size. 4.5 -- a 1008 px crop
-    #: around a 224 px patch, so 392 px of surrounding photo on each side of
-    #: it. Wide enough to judge what the point is sitting on: a kelp blade
-    #: and the rock it is attached to rarely both fit in less.
-    scale: float = 4.5
+    #: Crop side as a multiple of the patch size. 4.5 gives enough surrounding
+    #: context to judge what the point is sitting on: a 1,008 px crop around
+    #: the 224 px patch. Widening it also widens the band kept clear at the
+    #: frame edge, since the crop has to fit whole -- at 4.5 no point lands
+    #: within 504 px of the edge.
+    scale: float = DEFAULT_SCALE
     jpeg_quality: int = 100
     #: Classify inside the cutting pass. Both halves need the same decoded
     #: still and the finished JPEG carries the label, so doing them together
@@ -250,6 +251,43 @@ class RetireSettings:
 
 
 @dataclass
+class PercentCoverSettings:
+    """Finalized annotations into percent cover per image, with telemetry.
+
+    Lists rather than single paths: a site-season table is several transects
+    concatenated before grouping, which is how the published `CNL_S24` table
+    covers Centennial's six 2024 transects in one file.
+    """
+
+    annotation_csvs: list[str] = field(default_factory=list)
+    telemetry_csvs: list[str] = field(default_factory=list)
+    #: The Toolbox labelset, so every category gets a column whether or not
+    #: this transect recorded any of it. Its own setting rather than the one
+    #: on the Classify page: this stage is routinely the only one run, and a
+    #: season's tables have to agree on their columns even when the labelset
+    #: has gained a label since.
+    labelset: str = ""
+    #: Stamped onto every row where the telemetry does not already carry it,
+    #: so a table of cover numbers can say where it was measured. A
+    #: site-season table is one site by definition, so one value does.
+    site_name: str = ""
+    #: `CNL_S24` -> `CNL_S24_T3`, with the number read off each telemetry
+    #: file's name. Empty falls back to the file's own stem.
+    transect_prefix: str = ""
+    output_dir: str = ""
+    #: The file to write. Suggested from the annotation files chosen here,
+    #: not from stage 1's transect id: this stage is routinely run on a
+    #: transect the rest of the app was never pointed at, and a name
+    #: inherited from stage 1 would label the table with the wrong one.
+    #: Editable, and once edited it is left alone.
+    output_name: str = ""
+    #: Labels to leave out of the denominator entirely. Empty by default: the
+    #: tables already published count every point, and quietly changing what
+    #: a percent-cover number means is worse than an unticked box.
+    exclude_labels: list[str] = field(default_factory=list)
+
+
+@dataclass
 class AppConfig:
     transect_folder: str = ""
     telemetry_csv: str = ""
@@ -273,6 +311,8 @@ class AppConfig:
     volunteer: VolunteerSettings = field(default_factory=VolunteerSettings)
     training: TrainingSettings = field(default_factory=TrainingSettings)
     retire: RetireSettings = field(default_factory=RetireSettings)
+    cover: PercentCoverSettings = field(
+        default_factory=PercentCoverSettings)
 
     theme: str = "dark"
 
@@ -320,6 +360,7 @@ _NESTED = {
     "volunteer": VolunteerSettings,
     "training": TrainingSettings,
     "retire": RetireSettings,
+    "cover": PercentCoverSettings,
 }
 
 

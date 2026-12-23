@@ -53,3 +53,37 @@ Keys prefixed `#` in `metadata.csv` — the model's confidence and all the
 telemetry — are hidden from volunteers by Zooniverse. They are for the analysis
 afterwards; a depth or a confidence score on screen is context nobody was asked
 to weigh while deciding whether they agree with the model.
+
+## The edge margin, and why points sit further in than 224 px
+
+Two things have to clear the frame edge, and the larger decides where the
+nearest point may sit:
+
+- **the margin** — no point within 224 px of the edge;
+- **the crop** the volunteer sees, 224 × 4.5 = **1,008 px**, which has to fit
+  inside the frame whole, so its centre is at least **504 px** in.
+
+At our settings the crop wins, so the real inset is 504, not 224. The Cut
+patches page says so next to the margin box, and the cutting step logs it.
+
+**The inset is applied before the points are drawn, not after.** It used to
+sample against the margin alone and then slide any crop that overhung back
+inside the frame. That kept every crop square, but it moved the point
+off the middle — so the green box the volunteer is judging sat in a corner
+with context on only two sides. On a 4606 × 4030 still that was **17% of
+patches, off centre by up to 167 px**. Now the safe area is worked out first
+and the sample is uniform over it, so no correction is ever needed and the box
+is always in the middle.
+
+The sliding code is still there for a still too small for the inset, but it
+records that it fired and the cutting step warns with a count, rather than handing over
+an off-centre box silently.
+
+A wider crop costs upload: at quality 100 a 1,008 px subject is about 537 KB
+against 328 KB at 3.5, so a 2,800-point transect goes from roughly 0.9 GB to
+1.4 GB.
+
+> **Re-cutting a transect moves its points.** The sampling area changed, so
+> the same seed now draws different coordinates. Already-uploaded subjects are
+> unaffected — they are keyed on their filenames in `upload_log.csv` — but a
+> transect re-cut from scratch will not match patches cut before this change.
