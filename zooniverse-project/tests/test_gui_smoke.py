@@ -21,9 +21,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 ctk = pytest.importorskip("customtkinter")
 
-#: Panel keys, in rail order. Imported rather than restated so a new stage
-#: cannot be added without the smoke test noticing.
+#: Panel keys, in rail order: Start here, the seven stages, then the tools.
+#: Imported rather than restated so a new stage cannot be added without the
+#: smoke test noticing.
 from kelpquest.pipeline import ORDER as STAGES  # noqa: E402
+from kelpquest.pipeline import TOOLS  # noqa: E402
+
+#: Pages above the numbered list. Not a stage and not a tool: it runs nothing.
+INTRO = ("start",)
+
+#: Every page the window builds.
+PAGES = (*INTRO, *STAGES, *TOOLS)
 
 
 @pytest.fixture(scope="module")
@@ -62,11 +70,11 @@ def app(settings_path):
 
 
 def test_every_panel_builds(app):
-    assert list(app.panels) == list(STAGES)
+    assert list(app.panels) == list(PAGES)
 
 
 def test_panels_are_laid_out_not_collapsed(app):
-    for key in STAGES:
+    for key in PAGES:
         app.select(key)
         for _ in range(4):
             app.update()
@@ -82,6 +90,197 @@ def test_the_rail_fits_every_row(app):
     bottom = max(b.winfo_y() + b.winfo_height()
                  for b in app.rail._buttons.values())
     assert bottom <= app.rail.winfo_height()
+
+
+def test_a_tool_is_reachable_but_carries_no_tick(app):
+    """A tool answers a question and stops.
+
+    The marks down the rail say how far this transect has come; a tool is not
+    a step on that road, so giving it a tick -- or worse, a done tick after it
+    runs -- would claim progress that did not happen.
+    """
+    for key in (*INTRO, *TOOLS):
+        assert key in app.rail._buttons, f"{key} has no rail row"
+        app.select(key)
+        app.update()
+        assert app.current == key
+        text = app.rail._buttons[key].cget("text")
+        for mark in app.rail.MARKS.values():
+            assert mark not in text, f"{key} shows the '{mark}' stage mark"
+
+
+def test_the_app_opens_on_an_explanation_not_on_a_control(app, settings_path):
+    """A new window lands on Start here.
+
+    Somebody opening KelpQuest for the first time used to meet a folder
+    picker and a vocabulary nobody had defined for them. The first thing on
+    screen should say what the app is for.
+    """
+    import tkinter as tk
+
+    import kelpquest.config as config
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(config, "CONFIG_PATH", settings_path)
+        from kelpquest.gui.app import App
+
+        try:
+            fresh = App()
+        except tk.TclError as exc:
+            pytest.skip(f"no display available: {exc}")
+        try:
+            for _ in range(6):
+                fresh.update()
+            assert fresh.current == "start"
+            assert fresh.heading.cget("text") == "Start here"
+        finally:
+            fresh.destroy()
+
+
+def test_a_page_with_nothing_to_run_shows_no_run_button(app):
+    """Leaving it there, greyed or not, invites the click it cannot answer."""
+    app.select("start")
+    app.update()
+    assert not app.run_btn.winfo_ismapped()
+    assert not app.check_box.winfo_ismapped()
+    app.select("patches")
+    app.update()
+    assert app.run_btn.winfo_ismapped()
+
+
+def test_the_glossary_defines_the_words_the_other_pages_use(app):
+    """Every page assumes these; this is the only place they are written."""
+    from kelpquest.gui.panels import GLOSSARY
+
+    defined = {term.lower() for term, _ in GLOSSARY}
+    for word in ("patch", "subject", "subject set", "workflow", "transect",
+                 "labelset", "toolbox"):
+        assert word in defined, f"'{word}' is used but never defined"
+
+
+def test_every_page_says_what_it_does_in_one_line(app):
+    """The subtitles used to run to three sentences of reasoning, which put
+    the explanation between the reader and the first control. The reasoning
+    now folds away; the subtitle only has to say what the page does."""
+    for key in PAGES:
+        subtitle = app.panels[key].subtitle
+        assert subtitle, f"{key} has no subtitle"
+        assert len(subtitle) <= 110, (
+            f"{key} subtitle is {len(subtitle)} chars: {subtitle}")
+
+
+def test_a_fold_starts_shut(app):
+    """The page has to make sense without opening one."""
+    from kelpquest.gui.widgets import Disclosure
+
+    found = 0
+    for key in PAGES:
+        for child in app.panels[key].winfo_children():
+            if isinstance(child, Disclosure):
+                found += 1
+                assert not child.text.winfo_ismapped(), f"{key} opens unfolded"
+    assert found, "no page folds its reasoning away"
+
+
+def test_a_fold_opens_and_shuts(app):
+    from kelpquest.gui.widgets import Disclosure
+
+    app.select("transect")
+    app.update()
+    fold = next(c for c in app.panels["transect"].winfo_children()
+                if isinstance(c, Disclosure))
+    fold.toggle()
+    app.update()
+    assert fold.text.winfo_ismapped()
+    fold.toggle()
+    app.update()
+    assert not fold.text.winfo_ismapped()
+
+
+def test_one_page_cannot_be_numbered_differently_in_two_places(app):
+    """The rail and the page heading used to format the number separately,
+    and drifted apart the day the report stopped being a stage."""
+    from kelpquest import pipeline
+
+    for key in PAGES:
+        assert app.panels[key].title == pipeline.heading(key)
+        assert pipeline.heading(key) in app.rail._buttons[key].cget("text")
+
+
+def test_a_page_refers_to_another_by_name_as_well_as_number(app):
+    from kelpquest import pipeline
+
+    assert pipeline.refer("patches") == "step 2 (Cut and classify)"
+    assert pipeline.refer("report") == "'Build the report'"
+    assert pipeline.refer("rescore") == "'Re-score the patches'"
+
+
+def test_cutting_and_labelling_are_one_step(app):
+    """They read the same 4,600 px photo, so splitting them read it twice.
+
+    As two steps the seam also leaked: a tick on the cutting page silently
+    completed the classify stage, leaving the rail showing a step that
+    nothing had visibly done.
+    """
+    from kelpquest import pipeline
+
+    assert "classify" not in pipeline.ORDER
+    assert "classify" not in pipeline.TITLES
+    assert "classify" not in app.panels
+    # The work itself did not go anywhere -- it is reached as a tool now.
+    assert "rescore" in pipeline.TOOLS
+    assert pipeline.STAGES["rescore"] is pipeline.run_classify
+
+
+def test_the_model_settings_are_shared_not_copied(app):
+    """One set of weights. The cutting step and the re-score tool both hold
+    the same card over the same config, so setting them once sets them for
+    both -- and they cannot drift apart."""
+    cutting = app.panels["patches"].model
+    rescoring = app.panels["rescore"].model
+
+    cutting.weights.set("C:/models/best.pt")
+    cutting.collect()
+    rescoring.load()
+    app.update()
+    assert rescoring.weights.get() == "C:/models/best.pt"
+
+    rescoring.device.set("0")
+    rescoring.collect()
+    cutting.load()
+    app.update()
+    assert cutting.device.get() == "0"
+
+
+def test_only_the_rescore_tool_offers_to_redraw_the_images(app):
+    """On the cutting step the images are always written -- that step is what
+    creates them -- so a tick asking whether to write them would be a lie.
+    It only means something when re-scoring patches that already exist."""
+    assert app.panels["patches"].model.burn_box is None
+    assert app.panels["rescore"].model.burn_box is not None
+
+
+def test_not_redrawing_says_the_images_will_disagree(app):
+    """The sheets would carry the new label while the patch images still show
+    the old one, and the image is what a volunteer is asked to agree with."""
+    panel = app.panels["rescore"]
+    panel.model.burn.set(False)
+    question = panel.confirm()
+    assert "NOT be redrawn" in question
+    assert "old labels" in question
+    panel.model.burn.set(True)
+    assert "redrawn with its new label" in panel.confirm()
+
+
+def test_cutting_unlabelled_is_allowed_but_says_so(app):
+    """A legitimate state -- there may be no model yet -- so it is offered,
+    but the confirmation does not pretend the patches will carry a label."""
+    panel = app.panels["patches"]
+    panel.fuse.set(False)
+    app.update()
+    assert "unlabelled" in panel.fuse_note.cget("text")
+    panel.fuse.set(True)
+    app.update()
 
 
 def test_the_rail_shows_status_with_a_mark_not_only_colour(app):
@@ -104,7 +303,8 @@ def test_the_run_button_says_what_it_will_do(app):
 
 
 def test_a_read_only_stage_hides_the_check_box(app):
-    """Stage 1 only ever reads; offering a check would imply Run writes."""
+    """Choosing the transect only ever reads; offering a check would
+    imply Run writes."""
     app.select("transect")
     app.update()
     assert not app.check_box.winfo_ismapped()
@@ -225,7 +425,7 @@ def test_mapping_with_nothing_picked_says_so_rather_than_saving(app, tmp_path):
         app.update()
 
 
-def test_the_report_stage_can_be_filtered_to_one_transect(app):
+def test_the_report_can_be_filtered_to_one_transect(app):
     """The shared multiple-choice and expert sets carry every transect's
     subjects, so without this a report meant for one summarises all of them."""
     app.panels["transect"].prefix.set("EBM_W25")
@@ -235,15 +435,15 @@ def test_the_report_stage_can_be_filtered_to_one_transect(app):
     panel = app.panels["report"]
     panel.load()
     app.update()
-    # Defaults to the transect stage 1 was pointed at rather than being typed
-    # a second time.
+    # Defaults to the transect the first step was pointed at, rather
+    # than being typed a second time.
     assert panel.transect.get() == "EBM_W25_T6"
     app.collect_all()
     assert app.cfg.report.transect_id == "EBM_W25_T6"
 
 
-def test_the_report_stage_knows_where_the_analysis_tool_is(app):
-    """It shipped as analyze_; the docs say analyse_. Stage 8 once reported it
+def test_the_report_knows_where_the_analysis_tool_is(app):
+    """It shipped as analyze_; the docs say analyse_. The report once said it
     missing while it sat in the scripts folder."""
     app.select("report")
     app.update()
@@ -323,7 +523,7 @@ def test_the_export_settings_survive_a_round_trip(app, settings_path):
     panel.refresh.set("")
 
 
-def test_stage_8_lists_the_transects_in_the_export(app, tmp_path):
+def test_the_report_lists_the_transects_in_the_export(app, tmp_path):
     """An export of the shared subject sets holds whichever transects happened
     to be in them, which is not something anybody can recall."""
     import csv
@@ -476,8 +676,144 @@ def test_without_a_keyring_the_save_button_is_off(app, monkeypatch):
     assert "pip install keyring" in card.note.cget("text")
 
 
-def test_stage_nine_names_the_table_after_its_own_inputs(app, tmp_path):
-    """Not after stage 1, which is often pointed at a different transect."""
+def _folds(widget):
+    """Every Disclosure under a widget. ``why()`` hangs one inside a card, so
+    the panel's own children are not far enough down."""
+    from kelpquest.gui.widgets import Disclosure
+
+    found = []
+    for child in widget.winfo_children():
+        if isinstance(child, Disclosure):
+            found.append(child)
+        found.extend(_folds(child))
+    return found
+
+
+def test_the_report_does_not_sign_in_unless_asked(app):
+    """Every other thing on that page reads a file off disk. The queue check
+    is the one that leaves the machine, so it starts off."""
+    panel = app.panels["report"]
+    assert panel.queues_var.get() is False
+    panel.collect()
+    assert app.cfg.report.check_queues is False
+
+
+def test_asking_about_queues_without_naming_a_set_is_refused(app, tmp_path):
+    """A tick with an empty box would sign in and ask about nothing.
+
+    The page's earlier checks have to be satisfied first, or this passes for
+    the wrong reason -- it was the missing export it complained about.
+    """
+    panel = app.panels["report"]
+    csv = tmp_path / "export.csv"
+    csv.write_text("classification_id\n1\n", encoding="utf-8")
+    was = (panel.export_csv.get(), panel.output.get())
+    panel.export_csv.set(str(csv))
+    panel.output.set(str(tmp_path))
+    assert panel.validate() is None, "the page was not otherwise valid"
+
+    panel.queues_var.set(True)
+    panel.queue_sets.set("")
+    assert "Name the subject set" in (panel.validate() or "")
+    panel.queue_sets.set("137142")
+    assert panel.validate() is None
+
+    panel.queues_var.set(False)
+    panel.queue_sets.set("")
+    panel.export_csv.set(was[0])
+    panel.output.set(was[1])
+
+
+def test_the_queue_card_says_why_the_export_cannot_answer_it(app):
+    """The counter-intuitive part -- that a queue nobody has opened and a
+    workflow the subject was never in look identical in an export -- has to
+    be on the page, not just in the commit message."""
+    text = " ".join(f.text.cget("text") for f in _folds(app.panels["report"]))
+    assert "leaves no rows" in text
+    assert "Only the subject set knows what is in it" in text
+
+
+def test_the_training_page_does_not_sign_in_unless_asked(app):
+    """Same rule as the report's queue check: reading an export stays local,
+    and the one thing that leaves the machine starts off."""
+    panel = app.panels["training"]
+    assert panel.set_var.get() is False
+    panel.collect()
+    assert app.cfg.training.check_set is False
+
+
+def test_asking_about_the_training_set_without_naming_it_is_refused(
+        app, tmp_path):
+    """A tick with an empty box would sign in and ask about nothing."""
+    panel = app.panels["training"]
+    csv = tmp_path / "training_export.csv"
+    csv.write_text("classification_id\n1\n", encoding="utf-8")
+    was = (panel.export_csv.get(), panel.output.get())
+    panel.export_csv.set(str(csv))
+    panel.output.set(str(tmp_path))
+    assert panel.validate() is None, "the page was not otherwise valid"
+
+    panel.set_var.set(True)
+    panel.set_ids.set("")
+    assert "subject set's ID" in (panel.validate() or "")
+    panel.set_ids.set("138298")
+    assert panel.validate() is None
+
+    panel.set_var.set(False)
+    panel.set_ids.set("")
+    panel.export_csv.set(was[0])
+    panel.output.set(was[1])
+
+
+def test_the_training_page_says_where_the_right_answer_comes_from(app):
+    """That the metadata gives an index rather than the answer's words, and
+    that the words are read back from the recorded verdicts, is the whole
+    reason to trust the scores. It belongs on the page."""
+    text = " ".join(f.text.cget("text") for f in _folds(app.panels["training"]))
+    assert "index" in text
+    assert "nothing is assumed" in text.lower()
+
+
+def test_both_pages_default_to_leaving_nobody_out(app):
+    """A field left over from a what-if run would quietly change the next
+    report's numbers, or the next set of labels."""
+    for key in ("report", "rejoin"):
+        panel = app.panels[key]
+        assert panel.exclude.get() == "", key
+        panel.collect()
+    assert app.cfg.report.exclude_users == ""
+    assert app.cfg.rejoin.exclude_users == ""
+
+
+def test_leaving_somebody_out_round_trips_through_the_settings(app):
+    for key, section in (("report", "report"), ("rejoin", "rejoin")):
+        panel = app.panels[key]
+        panel.exclude.set("clickbot")
+        panel.collect()
+        assert getattr(app.cfg, section).exclude_users == "clickbot"
+        panel.exclude.set("")
+        panel.collect()
+
+
+def test_the_rejoin_page_says_the_labels_are_a_comparison(app):
+    """It changes the label that travels to Toolbox and into the percent
+    cover, which is further than the report goes."""
+    text = " ".join(f.text.cget("text") for f in _folds(app.panels["rejoin"]))
+    assert "comparison" in text.lower()
+    assert "Nothing here reaches back" in text
+
+
+def test_the_report_page_says_it_is_not_a_correction(app):
+    """Somebody will read a without-them report as the true one. The page has
+    to say that Zooniverse counted those votes regardless."""
+    text = " ".join(f.text.cget("text") for f in _folds(app.panels["report"]))
+    assert "What this is not is a correction" in text
+    assert "retired subjects on them" in text
+    assert "75% threshold" in text
+
+
+def test_the_cover_page_names_the_table_after_its_own_inputs(app, tmp_path):
+    """Not after the transect step, which is often pointed elsewhere."""
     panel = app.panels["cover"]
     app.cfg.transect_id_prefix, app.cfg.transect_number = "SOS_S25", "T1"
     annotations = tmp_path / "FPR_S25_T1.csv"
@@ -488,7 +824,7 @@ def test_stage_nine_names_the_table_after_its_own_inputs(app, tmp_path):
     assert "SOS_S25" not in panel.name_note.cget("text")
 
 
-def test_stage_nine_keeps_a_name_you_typed(app, tmp_path):
+def test_the_cover_page_keeps_a_name_you_typed(app, tmp_path):
     panel = app.panels["cover"]
     first = tmp_path / "FPR_S25_T1.csv"
     first.write_text("Name,Label\n", encoding="utf-8")
@@ -503,66 +839,9 @@ def test_stage_nine_keeps_a_name_you_typed(app, tmp_path):
     assert "would be" in panel.name_note.cget("text")
 
 
-def test_stage_nine_note_follows_the_output_folder(app, tmp_path):
+def test_the_cover_page_note_follows_the_output_folder(app, tmp_path):
     """The note said one folder while the box said another."""
     panel = app.panels["cover"]
     panel.output.set(str(tmp_path / "somewhere_else"))
     app.update()
     assert "somewhere_else" in panel.name_note.cget("text")
-
-
-@pytest.fixture
-def retire_log(tmp_path):
-    import csv
-
-    path = tmp_path / "upload_log.csv"
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(["subject_id", "filename", "source_id", "transect_id",
-                         "subject_set_id", "uploaded_at"])
-        for i in range(12):
-            writer.writerow([100 + i, f"{i}.jpg", f"{i}.jpg", "FPR_S25_T1",
-                             "136807", "2026-05-27T10:27:10"])
-    return path
-
-
-def test_stage_seven_reads_the_transect_out_of_the_upload_log(app, retire_log):
-    """Typing a transect id that the log does not hold is the way to retire
-    nothing and believe you retired everything."""
-    panel = app.panels["retire"]
-    panel.transect.set("")
-    panel.upload_log.set(str(retire_log))
-    app.update()
-    assert panel.transect.get() == "FPR_S25_T1"
-    assert "12" in panel.transect.status.cget("text")
-    assert "FPR_S25_T1" in panel.log_box.get("1.0", "end")
-
-
-def test_stage_seven_will_not_run_without_a_workflow(app, retire_log):
-    """Retiring in no workflows changes nothing while looking like success."""
-    panel = app.panels["retire"]
-    panel.upload_log.set(str(retire_log))
-    panel.workflows.set("")
-    app.update()
-    assert "workflow ID" in (panel.validate() or "")
-    panel.workflows.set("28901")
-    app.update()
-    # Credentials and the client are the only things that may still object.
-    assert "workflow ID" not in (panel.validate() or "")
-
-
-def test_stage_seven_says_which_direction_the_run_goes(app, retire_log):
-    panel = app.panels["retire"]
-    app.select("retire")
-    app.check_var.set(False)
-    panel.unretire.set(False)
-    panel._mode_changed()
-    app.update()
-    assert app.run_btn.cget("text") == "Retire these subjects"
-    panel.unretire.set(True)
-    panel._mode_changed()
-    app.update()
-    assert app.run_btn.cget("text") == "Put these subjects back"
-    panel.unretire.set(False)
-    panel._mode_changed()
-    app.check_var.set(True)

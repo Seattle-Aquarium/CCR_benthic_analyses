@@ -72,8 +72,9 @@ class ExportResult:
         out = [head]
         out += self.lines
         if self.duplicates_dropped:
-            out.append(f"{self.duplicates_dropped:,} duplicate "
-                       "classification(s) dropped where sets overlapped.")
+            out.append(f"{self.duplicates_dropped:,} row(s) dropped where "
+                       "sets overlapped — the same classification_id in two "
+                       "set exports, not one person voting twice.")
         # The files it wrote are reported by the stage, which owns `outputs`.
         # Warnings and errors are rendered by the stage, which owns
         # them; repeating them here printed each one twice.

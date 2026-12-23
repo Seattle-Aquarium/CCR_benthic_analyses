@@ -55,6 +55,30 @@ QAQC_NAME = "qaqc_classifications.csv"
 UNMAPPED_NAME = "unmapped_multi_consensus_labels.csv"
 STATUS_NAME = "subject_status.csv"
 
+
+def without_suffix(names) -> str:
+    """`_without-thienphu`, or `` when nobody is left out.
+
+    The four output names are otherwise fixed, and `toolbox_import.csv` is a
+    file somebody imports. A run with an account's votes left out must not be
+    able to land on top of the real one.
+    """
+    kept = [str(n).strip() for n in (names or []) if str(n).strip()]
+    if not kept:
+        return ""
+    if len(kept) == 1:
+        safe = "".join(c if c.isalnum() else "-" for c in kept[0])
+        return f"_without-{safe}"
+    return f"_without-{len(kept)}-volunteers"
+
+
+def _named(name: str, suffix: str) -> str:
+    """Put `suffix` before the extension of a fixed output name."""
+    if not suffix:
+        return name
+    stem, _, ext = name.rpartition(".")
+    return f"{stem}{suffix}.{ext}" if stem else f"{name}{suffix}"
+
 #: zoon_status values that mean Zooniverse has said its piece and the answer
 #: was "a person needs to look at this".
 _DEAD_END = {"deny_pred", "voted_review", "multi_consensus_unmapped"}
@@ -90,6 +114,8 @@ class RejoinResult:
     #: before anything is written.
     unmapped: list[tuple[str, int]] = field(default_factory=list)
     outputs: list[Path] = field(default_factory=list)
+    #: Who was left out, how many rows went, and which names matched nothing.
+    excluded: dict = field(default_factory=dict)
     dry_run: bool = False
     cancelled: bool = False
     lines: list[str] = field(default_factory=list)
@@ -109,7 +135,14 @@ class RejoinResult:
         """
         total = max(1, self.toolbox_rows)
         out = [f"{self.toolbox_rows:,} annotation point(s) in the transect",
-               f"{self.matched_rows:,} matched a classification", ""]
+               f"{self.matched_rows:,} matched a classification"]
+        # At the top of the card, not the bottom. Every number under it is a
+        # different number because of this.
+        if self.excluded.get("names"):
+            out.append(
+                f"without {', '.join(self.excluded['names'])} "
+                f"({self.excluded.get('rows', 0):,} classification(s) left out)")
+        out.append("")
         for key in ("verified", "needs_toolbox", "on_zooniverse",
                     "not_classified"):
             n = self.counts.get(key, 0)
@@ -247,10 +280,18 @@ def rejoin(toolbox_csv: str | Path,
            annotations_json: str | Path | None = None,
            use_yn: bool = True, use_yn_exp: bool = True,
            use_multi: bool = True, use_multi_exp: bool = True,
+           exclude_users: str = "",
            dry_run: bool = True,
            progress: Callable[[float, str], None] | None = None,
            cancel: threading.Event | None = None) -> RejoinResult:
-    """Apply the rules, then say where every point stands."""
+    """Apply the rules, then say where every point stands.
+
+    ``exclude_users`` drops those volunteers' classifications before the vote
+    rules see them, so each point's final label is the one the rest of the
+    crowd reached. The outputs are renamed when it is used -- `toolbox_import`
+    is a file somebody imports, and a what-if run must not be able to
+    overwrite the real one.
+    """
     import pandas as pd
 
     result = RejoinResult(dry_run=dry_run)
@@ -282,6 +323,33 @@ def rejoin(toolbox_csv: str | Path,
             result.lines.append(
                 f"{before - len(zc):,} duplicate classification(s) dropped "
                 "across the exports.")
+    if str(exclude_users).strip():
+        # Borrowed from the analysis tool rather than written again here, so
+        # "left out" means the same thing in the report and in the labels.
+        from .report import _load_analyser
+        analyser = _load_analyser()
+        names = analyser.parse_user_list(exclude_users)
+        zc, gone, missing = analyser.drop_users(zc, names)
+        result.excluded = {"names": names, "rows": int(gone),
+                           "missing": list(missing)}
+        result.lines.append(
+            f"{gone:,} classification(s) by {', '.join(names)} left out "
+            "before the rules were applied.")
+        result.warnings.append(
+            f"The labels below are what the crowd decided without "
+            f"{', '.join(names)}. Zooniverse counted their votes and retired "
+            "on them, so this is a what-if, not a correction of the record. "
+            "The output files are named accordingly.")
+        for name in missing:
+            result.warnings.append(
+                f"'{name}' has no classifications in this export, so leaving "
+                "them out changed nothing. Check the spelling.")
+        if zc.empty:
+            result.errors.append(
+                "No classifications are left once those volunteers are left "
+                "out, so there is nothing to join.")
+            return result
+
     result.lines.append(f"{len(zc):,} classification(s) read.")
     if "workflow_id" in zc.columns:
         result.workflows_seen = {str(k): int(v) for k, v in
@@ -332,11 +400,13 @@ def rejoin(toolbox_csv: str | Path,
     if result.unmapped:
         result.warnings.append(UNMAPPED_ADVICE)
 
+    suffix = without_suffix(result.excluded.get("names"))
     if dry_run:
         for name in (TOOLBOX_IMPORT_NAME, QAQC_NAME, STATUS_NAME):
-            result.lines.append(f"would write {name}")
+            result.lines.append(f"would write {_named(name, suffix)}")
         if annotations_json:
-            result.lines.append(f"would write {TOOLBOX_JSON_NAME}")
+            result.lines.append(
+                f"would write {_named(TOOLBOX_JSON_NAME, suffix)}")
         if progress:
             progress(1.0, "Check finished.")
         return result
@@ -346,13 +416,13 @@ def rejoin(toolbox_csv: str | Path,
     if progress:
         progress(0.75, "Writing the Toolbox import…")
 
-    target = out / TOOLBOX_IMPORT_NAME
+    target = out / _named(TOOLBOX_IMPORT_NAME, suffix)
     linker.export_toolbox_strict(merged, target)
     result.outputs.append(target)
 
     if annotations_json:
         raw_json = linker.load_toolbox_annotation_json(str(annotations_json))
-        json_target = out / TOOLBOX_JSON_NAME
+        json_target = out / _named(TOOLBOX_JSON_NAME, suffix)
         linker.export_toolbox_json(merged, raw_json, labelset_raw,
                                    str(json_target))
         result.outputs.append(json_target)
@@ -363,11 +433,11 @@ def rejoin(toolbox_csv: str | Path,
 
     if progress:
         progress(0.9, "Writing the reports…")
-    qaqc = out / QAQC_NAME
+    qaqc = out / _named(QAQC_NAME, suffix)
     _write_qaqc(merged, qaqc)
     result.outputs.append(qaqc)
 
-    status_path = out / STATUS_NAME
+    status_path = out / _named(STATUS_NAME, suffix)
     status.to_csv(status_path, index=False)
     result.outputs.append(status_path)
 
@@ -550,7 +620,8 @@ class ExpansionResult:
             out += [f"  {raw}  →  {code}"
                     for raw, code in self.added.items()]
             out.append("")
-            out.append("Run stage 8 again — those points will resolve now.")
+            out.append("Run the rejoin step again — those points will "
+                       "resolve now.")
         for raw, code, why in self.rejected:
             out.append(f"Not mapped: {raw} → {code or '(nothing chosen)'} — "
                        f"{why}")

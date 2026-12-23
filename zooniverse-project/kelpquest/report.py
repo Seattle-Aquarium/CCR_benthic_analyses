@@ -41,7 +41,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 
 #: Both spellings of the analysis tool, most likely first. The file on disk is
 #: ``analyze_``; its own docstring, the README and the older notes all say
-#: ``analyse_``. Looking for one name only meant stage 9 reported the tool
+#: ``analyse_``. Looking for one name only meant the report reported the tool
 #: missing while it sat in the scripts folder, which is a worse failure than
 #: looking twice.
 ANALYSER_NAMES = ("analyze_classifications.py", "analyse_classifications.py")
@@ -49,7 +49,7 @@ ANALYSER_NAMES = ("analyze_classifications.py", "analyse_classifications.py")
 #: Sheet name -> builder attribute on that module, in the order they appear in
 #: the workbook. Mirrors the ``sheets`` dict in that module's ``main``; a
 #: builder it does not have is skipped with a warning rather than crashing,
-#: so the two can drift by a sheet without stage 9 failing outright.
+#: so the two can drift by a sheet without the report failing outright.
 SHEETS = (
     ("Overview", "build_overview"),
     ("Transect Completion", "build_transect_completion"),
@@ -72,6 +72,10 @@ class ReportResult:
     cancelled: bool = False
     lines: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: The queue cross-check, when it was asked for.
+    queues: object | None = None
+    #: Who was left out, how many rows went, and which names matched nothing.
+    excluded: dict = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -135,12 +139,18 @@ def _load_analyser():
 
 
 def default_xlsx_name(workflow_id: str = "", source_image: str = "",
-                      transect_id: str = "") -> str:
+                      transect_id: str = "",
+                      exclude_users: list[str] | None = None) -> str:
     """The filename says what was filtered, so two reports never look alike.
 
     A whole-project report and one narrowed to a single transect are very
     different documents, and telling them apart by timestamp alone means
     opening both.
+
+    A report with somebody's votes left out is the case that matters most
+    here: it looks like an ordinary report and its consensus columns say
+    something else, so the exclusion is named in the filename rather than
+    left in the workbook for a reader to notice.
     """
     bits = ["classification_report", f"{datetime.now():%Y%m%d_%H%M%S}"]
     if workflow_id:
@@ -149,6 +159,12 @@ def default_xlsx_name(workflow_id: str = "", source_image: str = "",
         bits.append(str(transect_id).replace(",", "_").replace(" ", ""))
     if source_image:
         bits.append(str(source_image).replace(".", "_"))
+    names = [n for n in (exclude_users or []) if str(n).strip()]
+    if len(names) == 1:
+        safe = "".join(c if c.isalnum() else "-" for c in str(names[0]))
+        bits.append(f"without-{safe}")
+    elif names:
+        bits.append(f"without-{len(names)}-volunteers")
     return "_".join(bits) + ".xlsx"
 
 
@@ -202,6 +218,8 @@ def transects_in(export_csv: str | Path,
 def build(export_csv: str | Path, output_dir: str | Path,
           workflow_id: str = "", source_image: str = "",
           transect_id: str = "",
+          exclude_users: str = "",
+          check_queues: bool = False, queue_set_ids: str = "",
           dry_run: bool = True,
           progress: Callable[[float, str], None] | None = None,
           cancel: threading.Event | None = None) -> ReportResult:
@@ -212,6 +230,12 @@ def build(export_csv: str | Path, output_dir: str | Path,
     carries every transect's subjects, not just the one being worked on.
     Without the filter, a report meant for one transect quietly summarises all
     of them. Several ids can be given, separated by commas.
+
+    ``exclude_users`` drops those volunteers' classifications before anything
+    counts them -- before consensus most of all, so the result is what the
+    rest of the crowd decided on its own. It answers "what would we have
+    without this account?", which is a different document from the report,
+    and the filename says so.
     """
     export_csv = Path(export_csv)
     result = ReportResult(export_csv=export_csv, dry_run=dry_run)
@@ -228,13 +252,15 @@ def build(export_csv: str | Path, output_dir: str | Path,
                              "for all workflows.") from exc
     source = str(source_image).strip() or None
     transects = str(transect_id).strip() or None
+    excluded = analyser.parse_user_list(exclude_users)
 
     if progress:
         progress(0.15, f"Reading {export_csv.name}…")
     try:
         flat = analyser.load_and_flatten(str(export_csv), workflow_id=wf,
                                          source_image_filter=source,
-                                         transect_id_filter=transects)
+                                         transect_id_filter=transects,
+                                         exclude_users=excluded)
     except SystemExit:
         # The tool exits on an empty filter result. In a GUI that has to be a
         # sentence, not a dead worker thread.
@@ -242,6 +268,13 @@ def build(export_csv: str | Path, output_dir: str | Path,
             p for p in (f"workflow {wf}" if wf else "",
                         f"transect {transects}" if transects else "",
                         f"source image '{source}'" if source else "") if p)
+        if excluded:
+            result.errors.append(
+                "Nothing is left to report on once "
+                f"{', '.join(excluded)} are left out"
+                + (f" and {which} is applied" if which else "")
+                + ". Clear one of the two.")
+            return result
         result.errors.append(
             f"No classifications matched {which or 'those filters'}. Clear the "
             "filters, or check the spelling against the export — a transect ID "
@@ -250,6 +283,27 @@ def build(export_csv: str | Path, output_dir: str | Path,
 
     result.rows = len(flat)
     result.lines.append(f"{len(flat):,} classification row(s) after filtering")
+    # Said out loud, every run. A report with votes missing is easy to mistake
+    # for the real one a week later, and its consensus columns are the part
+    # that differs -- which is the part people act on.
+    left_out = (getattr(flat, "attrs", None) or {}).get("excluded_users") or {}
+    if left_out.get("names"):
+        result.excluded = dict(left_out)
+        result.lines.append(
+            f"{left_out.get('rows', 0):,} classification(s) by "
+            f"{', '.join(left_out['names'])} were left out before counting.")
+        result.warnings.append(
+            "Every Verified / Needs Toolbox Review figure in this report is "
+            "what the rest of the crowd reached without "
+            f"{', '.join(left_out['names'])}. It is not what Zooniverse "
+            "recorded, and not what it retired on — comparing it with an "
+            "ordinary report is the point, but do not mistake one for the "
+            "other.")
+        for name in left_out.get("missing") or []:
+            result.warnings.append(
+                f"'{name}' has no classifications in this export, so leaving "
+                "them out changed nothing. Check the spelling against the "
+                "User Summary sheet — names are matched exactly, bar case.")
     # Which transects are in there, said out loud. An export of the shared
     # multiple-choice set spans the project, so "3,000 rows" on its own does
     # not tell anybody whether they are looking at one transect or twenty.
@@ -268,6 +322,40 @@ def build(export_csv: str | Path, output_dir: str | Path,
                 f"{blank:,} row(s) carry no transect_id — subjects uploaded "
                 "before that field was stamped. A transect filter cannot see "
                 "them, so they will be left out of a filtered report.")
+    # A missing subject set is not visible in any single number -- it shows
+    # up as zeros that look like findings -- so it is said here as well as in
+    # the workbook, where somebody running the stage will see it.
+    coverage = getattr(analyser, "export_coverage_warnings", None)
+    if coverage is not None:
+        try:
+            result.warnings.extend(coverage(flat))
+        except Exception as exc:          # noqa: BLE001 - never worth failing on
+            log.warning(f"Could not check export coverage: {exc}")
+
+    # Done on a check as well as a run. It reads subject sets and writes
+    # nothing, and a check is where somebody is deciding whether the Toolbox
+    # number is worth acting on -- which is the question it answers.
+    if check_queues and str(queue_set_ids).strip():
+        if progress:
+            progress(0.42, "Asking Zooniverse what is still queued…")
+        try:
+            from . import queues as queues_mod
+            from . import zooniverse
+            found = queues_mod.check(
+                queue_set_ids, flat, connect=zooniverse.connect,
+                progress=progress, cancel=cancel)
+            result.queues = found
+            for entry in found.sets:
+                # A set holding none of the Toolbox pile is reassurance, and
+                # reassurance belongs in the log, not among the warnings.
+                if entry.waiting or entry.error:
+                    result.warnings.append(entry.sentence())
+                else:
+                    result.lines.append(entry.sentence())
+        except Exception as exc:          # noqa: BLE001 - reported, not raised
+            result.warnings.append(
+                f"Could not check the Zooniverse queues: {exc}")
+
     if cancel is not None and cancel.is_set():
         result.cancelled = True
         return result
@@ -275,7 +363,7 @@ def build(export_csv: str | Path, output_dir: str | Path,
     if progress:
         progress(0.5, "Building the summary sheets…")
     filters = {"workflow_id": wf, "source_image": source,
-               "transect_id": transects}
+               "transect_id": transects, "exclude_users": excluded}
     sheets = {}
     for i, (name, builder) in enumerate(SHEETS):
         if cancel is not None and cancel.is_set():
@@ -292,6 +380,12 @@ def build(export_csv: str | Path, output_dir: str | Path,
         except Exception as exc:
             result.warnings.append(f"'{name}' could not be built: {exc}")
             continue
+        if name == "Overview" and result.queues is not None:
+            import pandas as pd
+            frame = pd.concat(
+                [pd.DataFrame(result.queues.rows(),
+                              columns=["Metric", "Value"]), frame],
+                ignore_index=True)
         sheets[name] = frame
         result.sheet_rows[name] = len(frame)
         if progress:
@@ -303,7 +397,8 @@ def build(export_csv: str | Path, output_dir: str | Path,
         return result
 
     # Named once, so the check reports the name the real run will use.
-    name_for = default_xlsx_name(workflow_id, source or "", transects or "")
+    name_for = default_xlsx_name(workflow_id, source or "", transects or "",
+                                 exclude_users=excluded)
 
     if dry_run:
         result.lines.append("A workbook would be written to "

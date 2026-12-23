@@ -41,7 +41,10 @@ toolbox_extract_log.txt
 .zooniverse_linker_config.json
 
 # Generated reports and run caches (regenerable, not needed to run the workflow)
-reports/*.xlsx
+# Everything the report and volunteer tools write, not just the workbooks:
+# the volunteer review drops a CSV of one person's answers beside them,
+# which is real people's data and has no business in the repository.
+reports/
 *_cache.csv
 
 # Claude Code personal settings (machine-specific overrides; settings.json stays shared)

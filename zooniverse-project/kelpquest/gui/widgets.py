@@ -15,6 +15,36 @@ from . import theme as T
 # --------------------------------------------------------------------------
 
 
+def fit_wrap(target: ctk.CTkLabel, widget, width: int) -> None:
+    """Keep a label wrapped to `width` pixels of its container.
+
+    A label will not wrap unless it is given a width, and a container's width
+    is not known until it has been laid out -- so without this a long sentence
+    runs off the right edge instead of flowing onto a second line, and its end
+    is simply lost.
+
+    The width is divided by the display scaling before it is handed over:
+    CustomTkinter multiplies wraplength by the same factor on its way to the
+    underlying label, so on a 150% display passing the measured pixel width
+    asks for a wrap point half again wider than the container.
+    """
+    if target is None or width < 120:
+        return
+    try:
+        scaling = ctk.ScalingTracker.get_widget_scaling(widget)
+    except Exception:
+        scaling = 1.0
+    wanted = int(width / (scaling or 1.0))
+    try:
+        current = int(target.cget("wraplength"))
+    except (TypeError, ValueError):
+        current = 0
+    # Re-wrapping changes the label's height, which fires <Configure> again;
+    # ignoring changes of a few pixels stops that becoming a loop.
+    if abs(current - wanted) > 8:
+        target.configure(wraplength=wanted)
+
+
 class Card(ctk.CTkFrame):
     """A titled section panel."""
 
@@ -33,10 +63,6 @@ class Card(ctk.CTkFrame):
                                           text_color=T.TEXT_MUTED,
                                           justify="left", anchor="w")
             self._subtitle.grid(row=1, column=0, sticky="ew", pady=(3, 0))
-            # A label will not wrap unless it is given a width, and the card's
-            # width is not known until it has been laid out. Without this a long
-            # subtitle runs off the right edge instead of flowing onto a second
-            # line, and the end of the sentence is simply lost.
             self.bind("<Configure>", self._fit_subtitle, add="+")
 
         self.body = ctk.CTkFrame(self, fg_color="transparent")
@@ -44,31 +70,53 @@ class Card(ctk.CTkFrame):
         self.body.grid_columnconfigure(0, weight=1)
 
     def _fit_subtitle(self, event) -> None:
-        """Keep the subtitle wrapped to the card's current width.
+        fit_wrap(self._subtitle, self, event.width - 2 * T.PAD - 16)
 
-        The width has to be divided by the display scaling before it is handed
-        over: CustomTkinter multiplies wraplength by the same factor on its way
-        to the underlying label, so on a 150% display passing the measured
-        pixel width asks for a wrap point half again wider than the card.
-        """
-        if self._subtitle is None:
-            return
-        width = event.width - 2 * T.PAD - 16
-        if width < 120:
-            return
-        try:
-            scaling = ctk.ScalingTracker.get_widget_scaling(self)
-        except Exception:
-            scaling = 1.0
-        target = int(width / (scaling or 1.0))
-        try:
-            current = int(self._subtitle.cget("wraplength"))
-        except (TypeError, ValueError):
-            current = 0
-        # Re-wrapping changes the label's height, which fires <Configure>
-        # again; ignoring changes of a few pixels stops that becoming a loop.
-        if abs(current - target) > 8:
-            self._subtitle.configure(wraplength=target)
+
+class Disclosure(ctk.CTkFrame):
+    """A one-line heading that opens to reveal the reasoning behind a page.
+
+    The explanations in this app are most of why it can be trusted -- they say
+    what a number does and what a step cannot undo. But a page that puts four
+    sentences in front of the first control is read by nobody, and the detail
+    ends up costing the very clarity it was written for.
+
+    Folded away, the same words are one click from the person who wants them
+    and out of the way of the person who already knows. Shut by default: the
+    page has to make sense without ever opening one.
+    """
+
+    SHUT = "\u25b8"
+    OPEN = "\u25be"
+
+    def __init__(self, master, text: str, title: str = "Why this matters"):
+        super().__init__(master, fg_color="transparent")
+        self.grid_columnconfigure(0, weight=1)
+        self._open = False
+        self._title = title
+        self.head = ctk.CTkButton(
+            self, text=f"{self.SHUT}  {title}", command=self.toggle,
+            anchor="w", height=26, corner_radius=6, font=T.FONT_SMALL,
+            fg_color="transparent", hover_color=T.SURFACE_ALT,
+            text_color=T.TEXT_MUTED, border_width=0)
+        self.head.grid(row=0, column=0, sticky="ew")
+        self.text = ctk.CTkLabel(self, text=text, font=T.FONT_SMALL,
+                                 text_color=T.TEXT_MUTED, justify="left",
+                                 anchor="w")
+        self.bind("<Configure>", self._fit, add="+")
+
+    def toggle(self) -> None:
+        self._open = not self._open
+        mark = self.OPEN if self._open else self.SHUT
+        self.head.configure(text=f"{mark}  {self._title}")
+        if self._open:
+            self.text.grid(row=1, column=0, sticky="ew", padx=(22, 0),
+                           pady=(2, 6))
+        else:
+            self.text.grid_remove()
+
+    def _fit(self, event) -> None:
+        fit_wrap(self.text, self, event.width - 34)
 
 
 def entry(master, placeholder: str = "", width: int = 140, **kw) -> ctk.CTkEntry:
@@ -332,7 +380,9 @@ class StageRail(ctk.CTkFrame):
     WIDTH = 246
 
     def __init__(self, master, stages: list[tuple[str, str]],
-                 on_select: Callable[[str], None]):
+                 on_select: Callable[[str], None],
+                 tools: list[tuple[str, str]] | None = None,
+                 intro: list[tuple[str, str]] | None = None):
         super().__init__(master, fg_color=T.SURFACE, corner_radius=0,
                          width=self.WIDTH)
         self.grid_propagate(False)
@@ -341,32 +391,65 @@ class StageRail(ctk.CTkFrame):
         self._buttons: dict[str, ctk.CTkButton] = {}
         self._titles: dict[str, str] = {}
         self._status: dict[str, str] = {}
-        self._current = stages[0][0] if stages else ""
+        #: Tools carry no tick. A stage's mark says how far the transect has
+        #: come; a tool is answered by its own output and has no place in that
+        #: progression, so marking one "done" would overstate what happened.
+        self._tools: set[str] = set()
+        self._current = (intro or stages)[0][0] if (intro or stages) else ""
+
+        row = 0
+        # Anything above the numbered list sits on its own, with no heading
+        # over it: a reader who has just opened the app should meet one row
+        # before a category, not a category before a row.
+        for key, title in (intro or ()):
+            self._tools.add(key)
+            self._titles[key] = title
+            self._add_button(key, row)
+            row += 1
 
         ctk.CTkLabel(self, text="WORKFLOW", font=T.FONT_SMALL,
                      text_color=T.TEXT_MUTED, anchor="w"
-                     ).grid(row=0, column=0, sticky="ew", padx=18, pady=(18, 8))
+                     ).grid(row=row, column=0, sticky="ew", padx=18,
+                            pady=(18, 8))
 
-        for i, (key, title) in enumerate(stages):
+        for key, title in stages:
             self._status[key] = "todo"
-            self._titles[key] = f"{i + 1}.  {title}"
-            btn = ctk.CTkButton(
-                self, text="", command=lambda k=key: self._on_select(k),
-                anchor="w", height=42, corner_radius=6, font=T.FONT_BODY,
-                fg_color="transparent", hover_color=T.SURFACE_ALT,
-                text_color=T.TEXT, border_width=0)
-            btn.grid(row=i + 1, column=0, sticky="ew", padx=10, pady=2)
-            self._buttons[key] = btn
+            self._titles[key] = title
+            row += 1
+            self._add_button(key, row)
+
+        if tools:
+            row += 1
+            ctk.CTkLabel(self, text="EXTRA TOOLS", font=T.FONT_SMALL,
+                         text_color=T.TEXT_MUTED, anchor="w"
+                         ).grid(row=row, column=0, sticky="ew", padx=18,
+                                pady=(18, 8))
+            for key, title in tools:
+                row += 1
+                self._tools.add(key)
+                self._titles[key] = title
+                self._add_button(key, row)
 
         self.note = ctk.CTkLabel(
             self, text="", font=T.FONT_SMALL, text_color=T.TEXT_MUTED,
             anchor="nw", justify="left", wraplength=self.WIDTH - 44)
-        self.note.grid(row=len(stages) + 1, column=0, sticky="new",
+        self.note.grid(row=row + 1, column=0, sticky="new",
                        padx=18, pady=(16, 18))
         # Park all the slack in the note row. Without it the rail shares its
         # leftover height out among the buttons, which spreads them apart.
-        self.grid_rowconfigure(len(stages) + 1, weight=1)
+        self.grid_rowconfigure(row + 1, weight=1)
         self.refresh()
+
+    def _add_button(self, key: str, row: int) -> None:
+        btn = ctk.CTkButton(
+            self, text="", command=lambda k=key: self._on_select(k),
+            # 38, not 42: thirteen rows have to fit, and at 2.5x display
+            # scaling 42 puts the last tool past the bottom of the rail.
+            anchor="w", height=38, corner_radius=6, font=T.FONT_BODY,
+            fg_color="transparent", hover_color=T.SURFACE_ALT,
+            text_color=T.TEXT, border_width=0)
+        btn.grid(row=row, column=0, sticky="ew", padx=10, pady=2)
+        self._buttons[key] = btn
 
     def select(self, key: str) -> None:
         self._current = key
@@ -384,12 +467,16 @@ class StageRail(ctk.CTkFrame):
 
     def refresh(self) -> None:
         for key, btn in self._buttons.items():
-            status = self._status.get(key, "todo")
             active = key == self._current
-            colour = {"done": T.OK, "blocked": T.WARN}.get(
-                status, T.TEXT if active else T.TEXT_MUTED)
+            if key in self._tools:
+                mark, colour = "·", T.TEXT if active else T.TEXT_MUTED
+            else:
+                status = self._status.get(key, "todo")
+                mark = self.MARKS.get(status, "○")
+                colour = {"done": T.OK, "blocked": T.WARN}.get(
+                    status, T.TEXT if active else T.TEXT_MUTED)
             btn.configure(
-                text=f"  {self.MARKS.get(status, '○')}   {self._titles[key]}",
+                text=f"  {mark}   {self._titles[key]}",
                 fg_color=T.SURFACE_ALT if active else "transparent",
                 text_color=colour,
                 font=T.FONT_H2 if active else T.FONT_BODY)

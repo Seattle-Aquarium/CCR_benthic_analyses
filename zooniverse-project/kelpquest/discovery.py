@@ -10,7 +10,8 @@ before any of the expensive work starts.
 Identity comes from the transect CSV where one can be found: it carries
 ``Transect_ID``, ``Site_name``, ``Transect_number`` and ``Date`` as recorded on
 the dive, which beats anything inferred from a folder name. The path-reading
-below is the fallback for a transect with no telemetry CSV beside it.
+below is the fallback for a transect with no CSV -- and also for the older
+CSVs, which stop at ``Date``/``Time`` and carry none of those four fields.
 
 Nothing here guesses silently: every inference is reported alongside where it
 came from, and everything it produces is editable in the GUI.

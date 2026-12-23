@@ -155,6 +155,11 @@ class RejoinSettings:
     use_yesno_expert: bool = True
     use_multi: bool = True
     use_multi_expert: bool = True
+    #: Volunteers whose votes the rules should not see. Free text, comma
+    #: separated. Empty for every normal run: leaving somebody out produces a
+    #: what-if label set, written to its own filenames, not a correction of
+    #: what Zooniverse decided.
+    exclude_users: str = ""
 
 
 @dataclass
@@ -170,28 +175,79 @@ class ReportSettings:
     #: export of them carries every transect's subjects. Left empty, a
     #: report meant for one transect quietly summarises all of them.
     transect_id: str = ""
+    #: Ask Zooniverse which of the Toolbox pile is still sitting in a
+    #: subject set. Off by default, and the only part of the report that
+    #: goes to the network: an export cannot see a queue nobody has
+    #: opened, so without this the report counts those as yours to do.
+    check_queues: bool = False
+    #: The sets to ask about -- the review sets, normally, not the
+    #: transect's own.
+    queue_set_ids: str = ""
+    #: Volunteers to leave out of the counts, and out of consensus. Free
+    #: text, comma separated. Empty for a normal report: this answers "what
+    #: would we have without this account?", which is a different document
+    #: and gets its own filename.
+    exclude_users: str = ""
+
+
+@dataclass
+class VolunteerSettings:
+    """Checking one volunteer's answers against everyone else's.
+
+    Not a pipeline stage: it reads an export and writes a workbook, and is
+    reached from the tools section of the rail, like the report.
+    """
+
+    export_csv: str = ""
+    output_dir: str = ""
+    #: The Zooniverse user name, exactly as it appears in the export.
+    user_name: str = ""
+
+
+@dataclass
+class TrainingSettings:
+    """How the volunteers are doing on the subjects with a known answer.
+
+    Like the volunteer check, a tool rather than a stage: it reads an export
+    and writes a workbook. Training subjects are found by their own metadata,
+    so no set has to be named for it to work.
+    """
+
+    export_csv: str = ""
+    output_dir: str = ""
+    #: Optionally ask Zooniverse which subjects are in the training set, to
+    #: find the ones nobody has been shown yet. Off by default, and the only
+    #: part of this that goes to the network.
+    check_set: bool = False
+    #: The training subject set. 138298 is this project's; it is only used
+    #: for that cross-check, never to decide what counts as a training
+    #: subject.
+    subject_set_ids: str = "138298"
 
 
 @dataclass
 class RetireSettings:
-    """Taking a transect's subjects out of circulation once work moves on."""
+    """Retiring subjects on Zooniverse, so settled patches leave the queue.
 
-    #: The transect's upload_log.csv -- this app's record of what it created.
-    #: Not the classifications export: that only knows the subjects
-    #: volunteers reached, and the untouched ones are the whole problem.
-    upload_log: str = ""
+    Four rules, any combination of them. The first two are worked out from an
+    export; the other two are given by hand and need a workflow ID, because
+    retirement belongs to a workflow and nothing else can say which.
+    """
+
+    export_csv: str = ""
+    output_dir: str = ""
+    #: Narrow the two export rules to one transect, or several. Safe to apply
+    #: before consensus, unlike a workflow filter: transect_id comes off the
+    #: subject, so every vote on a kept subject is kept with it.
     transect_id: str = ""
-    #: Which workflows to retire in. Retirement is per workflow, so one left
-    #: out goes on serving the subject.
-    workflow_ids: str = ""
-    #: Put them back instead. The undo lives on the same page, because that
-    #: is what makes the action safe to attempt.
-    unretire: bool = False
-    #: Send to every workflow asked, including ones that hold none of these
-    #: subjects. Off: Zooniverse accepts such a request and writes a row,
-    #: but there was nothing there to stop, and a page of identical numbers
-    #: is how a run hides what it really did.
-    include_future: bool = False
+    #: Reached the confirmation threshold, but Zooniverse still has them out.
+    settled: bool = True
+    #: Voted "not sure", or stalled -- the decision has moved to Toolbox.
+    dead_ends: bool = False
+    subject_set_id: str = ""
+    subject_ids: str = ""
+    #: Which workflow the two manual rules retire in.
+    workflow_id: str = ""
 
 
 @dataclass
@@ -252,6 +308,8 @@ class AppConfig:
     export: ExportSettings = field(default_factory=ExportSettings)
     report: ReportSettings = field(default_factory=ReportSettings)
     rejoin: RejoinSettings = field(default_factory=RejoinSettings)
+    volunteer: VolunteerSettings = field(default_factory=VolunteerSettings)
+    training: TrainingSettings = field(default_factory=TrainingSettings)
     retire: RetireSettings = field(default_factory=RetireSettings)
     cover: PercentCoverSettings = field(
         default_factory=PercentCoverSettings)
@@ -299,6 +357,8 @@ _NESTED = {
     "export": ExportSettings,
     "report": ReportSettings,
     "rejoin": RejoinSettings,
+    "volunteer": VolunteerSettings,
+    "training": TrainingSettings,
     "retire": RetireSettings,
     "cover": PercentCoverSettings,
 }
